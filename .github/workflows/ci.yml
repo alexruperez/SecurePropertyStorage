@@ -76,6 +76,81 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  sanitizers:
+    name: Tests (${{ matrix.sanitizer }} sanitizer, macOS)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [thread, address]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Test
+        run: swift test --sanitize=${{ matrix.sanitizer }}
+
+  keychain-tests:
+    name: Keychain + Secure Enclave tests (hosted app, iOS Simulator)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Install XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: Select an iOS 26+ simulator
+        id: simulator
+        run: echo "udid=$(python3 .github/scripts/select-ios-simulator.py)" >> "$GITHUB_OUTPUT"
+      - name: Generate the host app project
+        working-directory: Tests/KeychainHost
+        run: xcodegen generate
+      - name: Test
+        working-directory: Tests/KeychainHost
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project KeychainHost.xcodeproj \
+            -scheme KeychainHost \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/KeychainHost.xcresult" | tee "$RUNNER_TEMP/keychain-tests.log"
+      - name: Fail if the Keychain tests did not run
+        run: |
+          # A skipped test is not a pass: the Keychain must be available in the host app.
+          grep -E "Executed 12 tests, with 0 failures" "$RUNNER_TEMP/keychain-tests.log" \
+            || { echo "::error::Expected 12 hosted Keychain tests to execute without skips or failures"; exit 1; }
+          if grep -E "Test Case .*testKeychainIsAvailable.* skipped" "$RUNNER_TEMP/keychain-tests.log"; then
+            echo "::error::Keychain tests were skipped"; exit 1
+          fi
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: keychain-test-results
+          path: ${{ runner.temp }}/KeychainHost.xcresult
+          if-no-files-found: warn
+          retention-days: 7
+
+  legacy-compatibility:
+    name: Backward compatibility (golden data from 0.9.0)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Legacy encrypted values stay readable
+        run: |
+          swift test --filter 'PostQuantumDepthTests/testLegacy|PostQuantumDepthTests/testNewStorageFormat'
+
   build-platforms:
     name: Build (${{ matrix.name }})
     runs-on: xcode-27

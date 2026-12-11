@@ -42,6 +42,12 @@ open class DelegatedStorage: Storage {
 
     open func value<V>(forKey key: StoreKey) -> V? {
         do {
+            if let keyType = V.self as? StorageKeyConvertible.Type {
+                guard let data: Data = data(forKey: key) else {
+                    return nil
+                }
+                return try keyType.init(storageRepresentation: data) as? V
+            }
             return try object(forKey: key) as? V
         } catch {
             errorClosure?(error)
@@ -187,6 +193,10 @@ open class DelegatedStorage: Storage {
 
     open func set(_ value: (some Any)?, forKey key: StoreKey) {
         do {
+            if let storageKey = value as? StorageKeyConvertible {
+                try set(storageKey.storageRepresentation, forKey: key)
+                return
+            }
             try set(object: value, forKey: key)
         } catch {
             guard let encodable = value as? Encodable else {

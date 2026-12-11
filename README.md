@@ -308,6 +308,69 @@ var yourDependency: YourProtocol?
 ```
 </details>
 
+## 🔮 Post-quantum keys (iOS 26 / macOS 26 and later)
+
+`ML-KEM-768`, `ML-KEM-1024`, `ML-DSA-65`, `ML-DSA-87` and `X-Wing` (`XWingMLKEM768X25519`) keys from CryptoKit can be stored in any storage, including `@Keychain`, exactly like any other value.
+Keys keep their native CryptoKit types: the library only persists and restores them, it does not wrap or duplicate the CryptoKit operations.
+
+```swift
+import CryptoKit
+import Keychain
+
+@available(iOS 26, macOS 26, tvOS 26, watchOS 26, visionOS 26, *)
+@StorageActor
+final class Vault {
+    @Keychain("signingKey") var signingKey: MLDSA65.PrivateKey?
+    @Keychain("kemKey") var kemKey: MLKEM768.PrivateKey?
+    @Keychain("xwingKey") var xwingKey: XWingMLKEM768X25519.PrivateKey?
+    @Keychain("deviceKey") var deviceKey: SecureEnclave.MLDSA65.PrivateKey?
+
+    func prepare() throws {
+        signingKey = try MLDSA65.PrivateKey()
+        kemKey = try MLKEM768.PrivateKey.generate()
+    }
+
+    func sign(_ message: Data) throws -> Data? { try signingKey?.signature(for: message) }
+
+    func decapsulate(_ ciphertext: Data) throws -> SymmetricKey? { try kemKey?.decapsulate(ciphertext) }
+}
+```
+
+Restoring a value that is corrupted, malformed or belongs to another algorithm returns `nil` and reports the CryptoKit error through `errorClosure`; there is no fallback.
+
+| Algorithm | Purpose | Private key | Public key | Secure Enclave key |
+|---|---|---|---|---|
+| `MLKEM768` / `MLKEM1024` | Key encapsulation | ✅ | ✅ | ✅ `SecureEnclave.MLKEM768/1024.PrivateKey` |
+| `XWingMLKEM768X25519` | Hybrid key encapsulation | ✅ | ✅ | ❌ not offered by CryptoKit |
+| `MLDSA65` / `MLDSA87` | Digital signatures | ✅ | ✅ | ✅ `SecureEnclave.MLDSA65/87.PrivateKey` |
+
+Availability: iOS, macOS, tvOS, watchOS, visionOS and Mac Catalyst **26.0+**. The package keeps its deployment targets; call sites need `if #available(iOS 26, macOS 26, tvOS 26, watchOS 26, visionOS 26, *)` on older targets.
+
+### Post-quantum defaults and crypto-agility ("post-AI" readiness)
+
+The library never used RSA (or any classical asymmetric algorithm) itself: values are sealed with AES-256-GCM. If **your** app needs an asymmetric key pair, the defaults are now post-quantum and live in the Keychain, like `SymmetricKey.generate()`:
+
+```swift
+// Key encapsulation: X-Wing (hybrid ML-KEM-768 + X25519).
+let kemKey = try XWingMLKEM768X25519.PrivateKey.loadOrGenerate()
+// Signatures: ML-DSA-65.
+let signingKey = try MLDSA65.PrivateKey.loadOrGenerate()
+```
+
+- They **throw** instead of falling back to an ephemeral key, and never replace a stored key that fails to load.
+- The algorithm is part of the Swift type, so moving to another one (`MLKEM1024`, `MLDSA87`, ...) is an explicit, compile-checked change, and a stored key can never be silently restored as another algorithm.
+
+On "post-AI": the credible, documented threat to RSA and elliptic-curve cryptography is a cryptographically relevant **quantum** computer (Shor's algorithm); NIST has standardized ML-KEM and ML-DSA for that reason. There is no established result showing AI breaking RSA, and this library does **not** claim one. It does recognise a broader point: any algorithm can be weakened by a future cryptanalytic advance, from whatever source. So the library keeps algorithm choices explicit, modular and replaceable, favours standardized algorithms, and prefers a hybrid (X-Wing) over a single new assumption. Crypto-agility here means *easy, explicit migration*, not a guarantee against future attacks.
+
+What is persisted and what it guarantees:
+
+- **Software private keys** are stored as CryptoKit's `integrityCheckedRepresentation` (corruption is detected on restore), **public keys** as `rawRepresentation`.
+- **Secure Enclave keys** are stored as CryptoKit's opaque `dataRepresentation`. It is *not* the key material: it only works on the device that created it, so it is not portable across devices or restores, and the key must be recreated if it is lost. Hardware-backed protection comes from the Secure Enclave, **not** from this library.
+- Every stored key is sealed with the usual AES-256-GCM, keyed by the Keychain symmetric key. Symmetric encryption at rest is unchanged and is *not* post-quantum-specific. AES-256 is generally considered adequate against known quantum attacks, but that is not a claim of this library.
+- Persisting a post-quantum key does **not** make your application post-quantum secure: that depends on your protocol, on both peers using these algorithms and on the surrounding system. `X-Wing` is the only hybrid (classical + post-quantum) primitive here.
+- ML-KEM private keys: CryptoKit's `integrityCheckedRepresentation` only detects corruption in its first 32 bytes (measured); AES-GCM at rest protects the rest against tampering of stored data.
+- Seed-only representations (`seedRepresentation`) are intentionally not used for storage.
+
 ## 🔒 Concurrency and `Sendable`
 
 This library is designed with Swift's modern concurrency features in mind. Access to the underlying storage mechanisms (UserDefaults, Keychain, etc.) is serialized through a global actor (`StorageActor`), preventing data races during read and write operations performed by the library itself.
@@ -364,10 +427,13 @@ Enabling strict concurrency checking in your project's build settings (e.g., "St
 | watchOS | 9.0 |
 | visionOS | 1.0 |
 
+Post-quantum key support requires iOS / macOS / tvOS / watchOS / visionOS **26.0** (see [Post-quantum keys](#-post-quantum-keys-ios-26--macos-26-and-later)); everything else keeps working on the minimum targets above.
+
 - Developed and tested with **Xcode 27.1** and **Swift 6.4** (`swift-tools-version:6.0`, Swift 6 language mode).
 - Mac Catalyst builds are supported as well.
 - Continuous integration (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the full test suite on an **iPhone 17 Simulator (iOS 27.0)** and on macOS (`swift test`),
   and verifies that the package builds for macOS, Mac Catalyst, iOS, tvOS, watchOS and visionOS and that it can be consumed as an external Swift Package.
+- CI also runs Thread/Address Sanitizer tests, a hosted-app job (`Tests/KeychainHost`) that exercises the real Keychain and Secure Enclave on the iOS Simulator, and golden-data checks against values produced by 0.9.0. Secure Enclave tests on physical hardware are not run in CI.
 - tvOS, watchOS and visionOS are **compile-verified only**: the test suite is not executed on those platforms.
 - If you need to support older OS versions, use the previous releases (`0.8.2` supports iOS 13, macOS 11.5, tvOS 13 and watchOS 6).
 

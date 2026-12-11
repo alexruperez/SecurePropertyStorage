@@ -1,0 +1,54 @@
+# Generated with XcodeGen (`xcodegen generate` in this folder) by the CI job "Keychain tests (hosted)".
+# The library tests cannot use the Keychain without a host app (errSecMissingEntitlement), so these tests run
+# inside a minimal app on the iOS Simulator, where the Keychain is available.
+name: KeychainHost
+options:
+  bundleIdPrefix: com.alexruperez.securepropertystorage
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  SecurePropertyStorage:
+    path: ../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_ALLOWED: "YES"
+    CODE_SIGNING_REQUIRED: "NO"
+    GENERATE_INFOPLIST_FILE: "YES"
+targets:
+  KeychainHost:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: App/KeychainHost.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.alexruperez.securepropertystorage.KeychainHost
+  KeychainHostTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: KeychainHost
+      - package: SecurePropertyStorage
+        product: Storage
+      - package: SecurePropertyStorage
+        product: Keychain
+      - package: SecurePropertyStorage
+        product: Singleton
+      - package: SecurePropertyStorage
+        product: UserDefault
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/KeychainHost.app/KeychainHost
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  KeychainHost:
+    build:
+      targets:
+        KeychainHost: all
+        KeychainHostTests: [test]
+    test:
+      targets: [KeychainHostTests]
