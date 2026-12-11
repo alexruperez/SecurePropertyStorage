@@ -3,7 +3,10 @@ import Foundation
 import Keychain
 import Storage
 
-/// `UserDefaultsStorage` subclass of `UserDefaults` that uses a `DelegatedStorage`.
+/// A `Storage` implementation backed by `UserDefaults`, using `DelegatedStorage` for encrypted property values.
+///
+/// This type is not a `UserDefaults` subclass. Its low-level `data(forKey:)` and `set(_:forKey:)` methods access
+/// backing bytes directly; the property wrappers and higher-level value methods use `DelegatedStorage`.
 open class UserDefaultsStorage: Storage {
     /// `UserDefaultsStorage` shared instance.
     open class var standard: UserDefaultsStorage { shared }

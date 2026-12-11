@@ -1,6 +1,9 @@
 import Storage
 
-/// `InjectStorage` subclass of `DelegatedStorage` that uses a `[AnyHashable: Any]`.
+/// In-memory dependency storage that subclasses `DelegatedStorage`.
+///
+/// Entry names are hashed, but dependency instances are retained directly without serialization or encryption.
+/// Dependencies do not survive process termination.
 open class InjectStorage: DelegatedStorage {
     /// `InjectStorage` shared instance.
     open class var standard: InjectStorage { shared }

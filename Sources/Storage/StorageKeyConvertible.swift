@@ -7,7 +7,7 @@ import Foundation
 /// used with any `DelegatedStorage` (and therefore `@Keychain`, `@Store`, `@UserDefault`, `@Singleton`, ...)
 /// while keeping the existing AES-GCM encryption at rest.
 public protocol StorageKeyConvertible {
-    /// Serialized representation that is encrypted and persisted.
+    /// Serialized representation for storage. Encryption and persistence depend on the storage path used.
     var storageRepresentation: Data { get }
 
     /**
@@ -15,7 +15,7 @@ public protocol StorageKeyConvertible {
 
      - Parameter storageRepresentation: Bytes previously returned by `storageRepresentation`.
 
-     - Throws: The underlying `CryptoKit` error when the representation is malformed, corrupted or incompatible.
+     - Throws: An error from the conforming key type, including `CryptoKit` errors or `StorageKeyError` when validation fails.
      */
     init(storageRepresentation: Data) throws
 }

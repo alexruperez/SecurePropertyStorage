@@ -14,7 +14,15 @@ extension SymmetricKey: StorageData {
         self.init(data: bytes)
     }
 
-    /// Generate a `SymmetricKey` and store it on the keychain.
+    /**
+     Load a symmetric key from Keychain, or generate and store a new 256-bit key when the item is missing.
+
+     Keychain items default to `kSecAttrAccessibleWhenUnlocked` with synchronization disabled.
+     If Keychain access fails, this method falls back to a newly generated, unpersisted key instead of throwing.
+     The fallback key cannot decrypt values encrypted with a different key, and values encrypted with it may
+     become unreadable when the temporary key is lost. Supply your own symmetric key to the storage initializer
+     when your application requires explicit key-lifecycle or failure handling.
+     */
     public static func generate(key: String = "SecurePropertyStorage.SymmetricKey",
                                 accessible: CFString = kSecAttrAccessibleWhenUnlocked,
                                 accessGroup: String? = nil,

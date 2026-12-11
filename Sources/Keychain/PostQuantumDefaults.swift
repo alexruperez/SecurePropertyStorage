@@ -38,12 +38,16 @@ public extension XWingMLKEM768X25519.PrivateKey {
      Load the default post-quantum (hybrid) key-encapsulation key from the keychain, generating and storing it
      the first time.
 
+     The serialized representation is stored directly in Keychain under the supplied account name, without
+     `DelegatedStorage` encryption or entry-name hashing. This entry is separate from `@Keychain` property values;
+     it does not replace the symmetric key used to encrypt those values.
+
      - Parameter key: Keychain account name.
      - Parameter accessible: When the keychain item is accessible.
      - Parameter accessGroup: Access group where the key is in.
      - Parameter synchronizable: Whether the key can be synchronized. Defaults to `false`.
 
-     - Throws: `KeychainError` when the keychain fails, or the `CryptoKit` error when the stored value is corrupted.
+     - Throws: `KeychainError` on Keychain failure, or a representation-validation error from CryptoKit or `StorageKeyError`.
        The stored item is never replaced on failure.
      */
     static func loadOrGenerate(key: String = "SecurePropertyStorage.XWingMLKEM768X25519.PrivateKey",
@@ -62,12 +66,16 @@ public extension MLDSA65.PrivateKey {
     /**
      Load the default post-quantum signing key from the keychain, generating and storing it the first time.
 
+     The serialized representation is stored directly in Keychain under the supplied account name, without
+     `DelegatedStorage` encryption or entry-name hashing. This entry is separate from `@Keychain` property values;
+     it does not replace the symmetric key used to encrypt those values.
+
      - Parameter key: Keychain account name.
      - Parameter accessible: When the keychain item is accessible.
      - Parameter accessGroup: Access group where the key is in.
      - Parameter synchronizable: Whether the key can be synchronized. Defaults to `false`.
 
-     - Throws: `KeychainError` when the keychain fails, or the `CryptoKit` error when the stored value is corrupted.
+     - Throws: `KeychainError` on Keychain failure, or a representation-validation error from CryptoKit or `StorageKeyError`.
        The stored item is never replaced on failure.
      */
     static func loadOrGenerate(key: String = "SecurePropertyStorage.MLDSA65.PrivateKey",

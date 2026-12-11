@@ -7,7 +7,7 @@ import Foundation
 // - Public keys: `rawRepresentation`.
 // - Secure Enclave private keys: an algorithm tag + the opaque `dataRepresentation`, which only works on the
 //   device (and Secure Enclave) that created it. X-Wing has no Secure Enclave implementation in CryptoKit.
-// Every algorithm is its own type, so a stored key can never be silently restored as a different algorithm.
+// Each algorithm has its own Swift type and representation validation; Secure Enclave blobs also carry an algorithm tag.
 
 @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
 extension MLKEM768.PrivateKey: StorageKeyConvertible {

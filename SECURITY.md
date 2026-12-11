@@ -4,10 +4,11 @@
 
 The following table lists the versions of SecurePropertyStorage that are currently supported with security updates.
 
-We highly recommend using version 0.7.0 or later.
+Use the latest stable release, currently **1.0.0**, for new integrations. Post-quantum key storage was introduced in 1.0.0; earlier versions cannot restore these key types.
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 1.0.x   | :white_check_mark: |
 | 0.7.x   | :white_check_mark: |
 | 0.6.x   | :white_check_mark: |
 | 0.5.x   | :white_check_mark: |
@@ -23,13 +24,24 @@ We highly recommend using version 0.7.0 or later.
 
 Thank you for helping us keep SecurePropertyStorage secure!
 
+## Storage protection and key management
+
+- The default `@UserDefault`, `@Keychain` and `@Singleton` storages hash entry names (`StoreKey`) with SHA-512 and encrypt and authenticate serialized values with AES-GCM. A `StoreKey` is an entry identifier, not a cryptographic key. Hashing names does not make predictable identifiers secret.
+- `SymmetricKey.generate()` loads or creates a 256-bit symmetric key in the Keychain. Custom storage configurations can supply a different symmetric key. Keychain access depends on OS protections, application entitlements, accessibility and access-group settings; no storage mechanism provides an unconditional security guarantee.
+- If Keychain access fails, `SymmetricKey.generate()` falls back to a newly generated, unpersisted key. Previously encrypted values cannot be decrypted with that different key, and values encrypted with the temporary key may become unreadable after it is lost. This existing behavior also affects convenience initializers that call `generate()`.
+- `KeychainStorage` item attributes and the symmetric encryption key are configured separately. Changing a storage item's accessibility, access group or synchronization does not reconfigure its encryption key. Applications needing custom key management should supply and retain their own symmetric key.
+- `@Singleton` holds encrypted values in memory; they do not survive process termination. `@Inject` holds dependency instances in memory without serializing or encrypting them.
+- Low-level delegates expose backing data directly and do not add `DelegatedStorage` encryption or name hashing. The low-level `UserDefaultsStorage.data(forKey:)` and `set(_:forKey:)` methods also access backing bytes directly. Do not treat raw delegate operations as equivalent to storing a property-wrapper value.
+- `object(forKey:)` uses `NSKeyedUnarchiver` with `requiresSecureCoding = false`. An archived class conforming to `NSSecureCoding` does not change that decoding policy. Prefer the `Codable` wrappers for explicitly typed models.
+
 ## Post-quantum key storage: scope and limitations
 
-- SecurePropertyStorage stores CryptoKit post-quantum keys (ML-KEM, ML-DSA, X-Wing); it does not implement any cryptographic primitive. Stored values are still sealed with AES-256-GCM.
-- Storing a post-quantum key does not make an application post-quantum secure.
-- Software keys are protected by the Keychain symmetric key and Keychain access control, not by hardware. Only `SecureEnclave.*` keys are hardware-backed, and their persisted `dataRepresentation` is opaque and valid only on the originating device. Losing it means losing the key.
-- Keychain items use `kSecAttrAccessibleWhenUnlocked` by default and can be synchronizable if configured; do not enable synchronization for Secure Enclave keys.
-- ML-KEM decapsulation uses implicit rejection: a tampered ciphertext produces a different shared secret rather than an error, so authenticate the exchange at protocol level.
-- Reviewed but out of scope for this change (pre-existing): `SymmetricKey.generate` returns a fresh ephemeral key (making older data unreadable) when the Keychain fails, and `NSKeyedUnarchiver` decodes with `requiresSecureCoding = false` for `object(forKey:)`.
-- Crypto-agility: the library has no classical asymmetric algorithm. `XWingMLKEM768X25519.PrivateKey.loadOrGenerate()` and `MLDSA65.PrivateKey.loadOrGenerate()` are the recommended defaults. We make no claim that AI will or will not break any algorithm; the documented near-term threat to RSA/ECC is quantum. Prefer standardized algorithms, keep them replaceable, and plan migrations.
-- `loadOrGenerate` throws on Keychain failure or a corrupted stored key and never overwrites the stored item. This differs from the pre-existing `SymmetricKey.generate()`, which falls back to an ephemeral key.
+- SecurePropertyStorage persists CryptoKit ML-KEM, ML-DSA and X-Wing keys; CryptoKit provides their cryptographic operations. Post-quantum key support requires Apple OS versions 26.0 or later and does not change existing deployment targets or the AES-GCM storage format.
+- Persisting a post-quantum key does not make an application post-quantum secure. Security also depends on the protocol, peers, key lifecycle and surrounding system. The library does not use RSA for storage encryption.
+- Software private keys use `integrityCheckedRepresentation`; public keys use `rawRepresentation`. Validation depends on the CryptoKit algorithm and representation. Representations remain sensitive data, and validation is not a substitute for authenticated storage.
+- Keys stored through property wrappers or `DelegatedStorage` receive the configured AES-GCM protection. The standalone X-Wing and ML-DSA-65 `loadOrGenerate()` helpers store their representation directly in Keychain, without this additional encryption or entry-name hashing. Their Keychain accounts are separate from property-wrapper entries.
+- Software keys remain exportable representations protected by the configured storage and OS access controls. `SecureEnclave.*` keys use opaque, device-bound representations; their hardware protection comes from Secure Enclave. Losing a representation can make its key unavailable, and it cannot be migrated to another device.
+- Keychain items default to `kSecAttrAccessibleWhenUnlocked` with synchronization disabled. Keep synchronization disabled for device-bound Secure Enclave keys.
+- ML-KEM decapsulation uses implicit rejection: a tampered ciphertext can produce a different shared secret rather than an error. Authenticate the exchange at protocol level.
+- The X-Wing and ML-DSA-65 `loadOrGenerate()` helpers throw on Keychain or representation-validation failure and do not replace an existing stored item on failure. They do not use the temporary-key fallback of `SymmetricKey.generate()`.
+- Crypto-agility requires explicit algorithm choices and a migration plan for stored keys and protocols. Selecting another Swift type does not convert an existing key or guarantee protection against future attacks.

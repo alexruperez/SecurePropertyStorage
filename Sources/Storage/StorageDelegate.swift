@@ -1,4 +1,7 @@
-/// `StorageDelegate` protocol.
+/// Low-level storage operations for backing data.
+///
+/// Delegates do not themselves add encryption or entry-name hashing. `DelegatedStorage` applies those operations
+/// before passing data and names to its delegate.
 public protocol StorageDelegate: AnyObject {
     /**
      Returns the `StorageData` associated with the specified `StoreKey`.

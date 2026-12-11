@@ -14,22 +14,25 @@
 
 ## 🌟 Features
 
-All keys are hashed using [SHA512](https://en.wikipedia.org/wiki/SHA-2) and all values are encrypted using [AES](https://en.wikipedia.org/wiki/Advanced_Encryption_Standard)-[GCM](https://en.wikipedia.org/wiki/Galois/Counter_Mode) to keep user information safe, auto*magic*ally.
-Symmetric key is stored in Keychain in a totally secure way.
+`@UserDefault`, `@Keychain` and `@Singleton` hash storage entry names (`StoreKey`) with [SHA-512](https://en.wikipedia.org/wiki/SHA-2) and encrypt and authenticate serialized values with [AES-GCM](https://en.wikipedia.org/wiki/Galois/Counter_Mode). The default symmetric encryption key is 256 bits and is loaded from or generated in the Keychain. Custom storage configurations can supply their own symmetric key.
+
+Version 1.0.0 also supports storing CryptoKit **post-quantum keys** (ML-KEM, ML-DSA and hybrid X-Wing), including supported Secure Enclave key types. This extends the types of keys you can persist; the storage encryption remains AES-GCM. See [Post-quantum keys](#-post-quantum-keys-ios-26--macos-26-and-later) for availability and examples.
+
+`@Inject` keeps dependency instances in memory without serializing or encrypting them. Keychain access depends on entitlements, accessibility and sharing settings. See [Security scope and limitations](https://github.com/alexruperez/SecurePropertyStorage/blob/main/SECURITY.md#storage-protection-and-key-management), including the temporary-key fallback in `SymmetricKey.generate()`; the library does not guarantee application-wide security.
 
 ## 🐒 Basic usage
 
 ### @UserDefault
 
 This property wrapper will store your property in [UserDefaults](https://developer.apple.com/documentation/foundation/userdefaults) using `StoreKey` (any `String` but i recommend you a String typed enum).
-Optionally, you can assign a default value to the property that will be secure stored at initialization.
+Optionally, you can assign a default value to the property that will be encrypted and stored at initialization.
 
 ```swift
 @UserDefault(<#StoreKey#>)
 var yourProperty: YourType? = yourDefaultValueIfNeeded
 ```
 
-[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available, a subclass of [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) with all the security provided by this library, where you can customize suite name.
+[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. It is not a subclass of `UserDefaults`; its low-level `data(forKey:)` and `set(_:forKey:)` methods access the backing bytes directly.
 
 ### @Keychain
 
@@ -40,7 +43,7 @@ This property wrapper will store your property in [Keychain](https://developer.a
 var yourProperty: YourType? = yourDefaultValueIfNeeded
 ```
 
-As `UserDefaultsStorage`, [`KeychainStorage`](Sources/Keychain/KeychainStorage.swift) is also available, where you can customize access, group and synchronize it with iCloud.
+[`KeychainStorage`](Sources/Keychain/KeychainStorage.swift) is also available, with configurable accessibility, access group and synchronization. Items default to `kSecAttrAccessibleWhenUnlocked` with synchronization disabled. Keep synchronization disabled for device-bound Secure Enclave keys. Configuring these item attributes does not change the separate symmetric key used to encrypt property values.
 
 ### @Singleton
 
@@ -336,7 +339,7 @@ final class Vault {
 }
 ```
 
-Restoring a value that is corrupted, malformed or belongs to another algorithm returns `nil` and reports the CryptoKit error through `errorClosure`; there is no fallback.
+When a stored key fails decryption or representation validation, the property-wrapper storage returns `nil` and reports the error through `errorClosure`, if configured. Errors can come from CryptoKit or the library's `StorageKeyError`; the stored item is not replaced with a generated key.
 
 | Algorithm | Purpose | Private key | Public key | Secure Enclave key |
 |---|---|---|---|---|
@@ -346,9 +349,9 @@ Restoring a value that is corrupted, malformed or belongs to another algorithm r
 
 Availability: iOS, macOS, tvOS, watchOS, visionOS and Mac Catalyst **26.0+**. The package keeps its deployment targets; call sites need `if #available(iOS 26, macOS 26, tvOS 26, watchOS 26, visionOS 26, *)` on older targets.
 
-### Post-quantum defaults and crypto-agility ("post-AI" readiness)
+### Post-quantum key helpers and crypto-agility
 
-The library never used RSA (or any classical asymmetric algorithm) itself: values are sealed with AES-256-GCM. If **your** app needs an asymmetric key pair, the defaults are now post-quantum and live in the Keychain, like `SymmetricKey.generate()`:
+If your app needs an asymmetric key pair, these helpers provide X-Wing for hybrid key encapsulation and ML-DSA-65 for signatures. They are separate from the symmetric key used to encrypt stored property values; the library does not use RSA for storage encryption.
 
 ```swift
 // Key encapsulation: X-Wing (hybrid ML-KEM-768 + X25519).
@@ -358,17 +361,19 @@ let signingKey = try MLDSA65.PrivateKey.loadOrGenerate()
 ```
 
 - They **throw** instead of falling back to an ephemeral key, and never replace a stored key that fails to load.
-- The algorithm is part of the Swift type, so moving to another one (`MLKEM1024`, `MLDSA87`, ...) is an explicit, compile-checked change, and a stored key can never be silently restored as another algorithm.
+- The algorithm is part of the Swift type. Selecting another type (`MLKEM1024`, `MLDSA87`, ...) is an explicit change; restoring its representation applies the validation for that algorithm.
 
-On "post-AI": the credible, documented threat to RSA and elliptic-curve cryptography is a cryptographically relevant **quantum** computer (Shor's algorithm); NIST has standardized ML-KEM and ML-DSA for that reason. There is no established result showing AI breaking RSA, and this library does **not** claim one. It does recognise a broader point: any algorithm can be weakened by a future cryptanalytic advance, from whatever source. So the library keeps algorithm choices explicit, modular and replaceable, favours standardized algorithms, and prefers a hybrid (X-Wing) over a single new assumption. Crypto-agility here means *easy, explicit migration*, not a guarantee against future attacks.
+These helpers store the serialized key directly in the Keychain under the supplied account name, without the `StoreKey` hashing or additional AES-GCM layer used by `DelegatedStorage`. Their entries are separate from `@Keychain` property values. Keychain access controls apply to both paths.
 
-What is persisted and what it guarantees:
+Crypto-agility means keeping algorithm choices explicit and planning how to migrate stored keys and the protocols that use them. Changing a Swift key type does not migrate an existing stored key or provide a guarantee against future attacks.
 
-- **Software private keys** are stored as CryptoKit's `integrityCheckedRepresentation` (corruption is detected on restore), **public keys** as `rawRepresentation`.
+### Stored representations and protection boundaries
+
+- **Software private keys** use CryptoKit's `integrityCheckedRepresentation`; **public keys** use `rawRepresentation`. Restoration applies the validation supported by that representation and algorithm. This validation is not a substitute for authenticated storage.
 - **Secure Enclave keys** are stored as CryptoKit's opaque `dataRepresentation`. It is *not* the key material: it only works on the device that created it, so it is not portable across devices or restores, and the key must be recreated if it is lost. Hardware-backed protection comes from the Secure Enclave, **not** from this library.
-- Every stored key is sealed with the usual AES-256-GCM, keyed by the Keychain symmetric key. Symmetric encryption at rest is unchanged and is *not* post-quantum-specific. AES-256 is generally considered adequate against known quantum attacks, but that is not a claim of this library.
+- Keys stored through the property wrappers or `DelegatedStorage` are sealed with AES-GCM using the configured symmetric key (256 bits by default). The standalone `loadOrGenerate()` helpers use the direct-Keychain path described above. Neither path changes the application's cryptographic protocols.
 - Persisting a post-quantum key does **not** make your application post-quantum secure: that depends on your protocol, on both peers using these algorithms and on the surrounding system. `X-Wing` is the only hybrid (classical + post-quantum) primitive here.
-- ML-KEM private keys: CryptoKit's `integrityCheckedRepresentation` only detects corruption in its first 32 bytes (measured); AES-GCM at rest protects the rest against tampering of stored data.
+- Integrity-check behavior can differ by algorithm and CryptoKit version. The AES-GCM authentication tag covers the entire encrypted representation stored through `DelegatedStorage`; raw representations must be handled as sensitive data.
 - Seed-only representations (`seedRepresentation`) are intentionally not used for storage.
 
 ## 🔒 Concurrency and `Sendable`
@@ -378,7 +383,7 @@ This library is designed with Swift's modern concurrency features in mind. Acces
 However, for your application to be fully concurrency-safe when using this library, it is crucial that **the types you store and retrieve are `Sendable`**.
 
 *   **Generic Types**: When using generic property wrappers or methods like `@Store var item: MyType?`, `storage.value(forKey: "key") as? MyType`, or `storage.decodable(forKey: "key") as? MyDecodableType`, ensure that `MyType` and `MyDecodableType` conform to the `Sendable` protocol.
-*   **Object Archiving**: If you use methods that rely on `NSKeyedArchiver` (such as `storage.set(object: myNSObject, forKey: "key")`), the class `myNSObject` should conform to `NSSecureCoding` for security and also be `Sendable` for concurrency safety.
+*   **Object Archiving**: `object(forKey:)` restores `NSCoding` objects with `requiresSecureCoding = false`, even when the archived class conforms to `NSSecureCoding`. Conformance alone does not enforce class restrictions during decoding. For explicitly typed models, use the `Codable` wrappers; concurrency safety still depends on the values you share.
 *   **Why is `Sendable` important?**: While the library ensures that the act of storing or retrieving data is safe, if the data itself (e.g., a class instance) is not `Sendable`, then passing it across different concurrent tasks or actors after retrieval can lead to data races if the data is mutable. Conforming to `Sendable` helps Swift enforce that such types can be safely shared.
 
 Enabling strict concurrency checking in your project's build settings (e.g., "Strict Concurrency Checking" set to "Complete" in Xcode) is highly recommended to help identify potential concurrency issues at compile time.
@@ -389,19 +394,19 @@ Enabling strict concurrency checking in your project's build settings (e.g., "St
 > Talk is cheap. Show me the code.
 
 ```swift
-    // Securely stored in UserDefaults.
+    // Encrypted and authenticated, backed by UserDefaults.
     @UserDefault("username")
     var username: String?
 
-    // Securely stored in Keychain.
+    // Encrypted and authenticated, backed by Keychain.
     @Keychain("password")
     var password: String?
 
-    // Securely stored in a Singleton storage.
+    // Encrypted and authenticated, held in memory until the process exits.
     @Singleton("sessionToken")
     var sessionToken: String?
 
-    // Securely stored in a Singleton storage.
+    // Encrypted and authenticated, held in memory until the process exits.
     // Always has a value, the stored or the default.
     @UnwrappedSingleton("refreshToken")
     var refreshToken: String = "B0610306-A33F"
@@ -412,7 +417,7 @@ Enabling strict concurrency checking in your project's build settings (e.g., "St
         let sessionToken: String?
     }
 
-    // Codable model securely stored in UserDefaults.
+    // Codable model encrypted and authenticated, backed by UserDefaults.
     @CodableUserDefault("user")
     var user: User?
 ```

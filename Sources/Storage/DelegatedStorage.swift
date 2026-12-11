@@ -4,7 +4,11 @@ import Foundation
 /// Error closure to handle `StorageDelegate` errors.
 public typealias StorageErrorClosure = (Error) -> Void
 
-/// Class with the main `CryptoKit` logic.
+/// Storage that hashes entry names with SHA-512 and encrypts and authenticates serialized values with AES-GCM.
+///
+/// Encryption uses the supplied symmetric key. The delegate receives hashed names and sealed representations;
+/// calling a delegate directly does not apply this encryption or hashing. Post-quantum key conformances extend
+/// the representations this storage can persist without changing the symmetric encryption format.
 open class DelegatedStorage: Storage {
     /// `StorageDelegate` that stores `StorageData`.
     public let delegate: StorageDelegate?
