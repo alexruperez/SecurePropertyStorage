@@ -2,6 +2,8 @@
 
 ## Next Version
 
+## 1.0.0
+
 #### Features
 - **Post-quantum key storage** for the CryptoKit types `MLKEM768`, `MLKEM1024`, `MLDSA65`, `MLDSA87` and `XWingMLKEM768X25519` (private and public keys), plus the Secure Enclave `SecureEnclave.MLKEM768`, `MLKEM1024`, `MLDSA65` and `MLDSA87` private keys (X-Wing has no Secure Enclave type in CryptoKit). Available on iOS / macOS / tvOS / watchOS / visionOS 26.0+.
 - New `StorageKeyConvertible` protocol (module `Storage`) for keys that are not plain `ContiguousBytes`. `DelegatedStorage.set(_:forKey:)` / `value(forKey:)` handle it, so `@Keychain`, `@Store`, `@UserDefault` and `@Singleton` work with these keys unchanged.
@@ -22,6 +24,8 @@
 - CI: new jobs for Thread and Address Sanitizer runs, hosted Keychain/Secure Enclave tests (fail if skipped) and a backward-compatibility job with golden data from 0.9.0. The iOS simulator is selected dynamically (`.github/scripts/select-ios-simulator.py`, newest iOS 26+ iPhone).
 - API documentation is now built with Jazzy and published to GitHub Pages by a GitHub Actions workflow (`.github/workflows/docs.yml`) instead of the Bitrise `gh-pages.sh` script, which force-pushed build artifacts to `gh-pages`. Removed `gh-pages.sh`.
 - Moved the remaining `master` references to `main`.
+
+[Commits](https://github.com/alexruperez/SecurePropertyStorage/compare/0.9.0...1.0.0)
 
 ## 0.9.0
 
