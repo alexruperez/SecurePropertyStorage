@@ -10,12 +10,26 @@ import XCTest
 @StorageActor
 private final class FailingWriteDelegate: StorageDelegate {
     struct WriteError: Error {}
+    private(set) var writeAttempts = 0
 
     func data<D: StorageData>(forKey key: StoreKey) -> D? { nil }
 
-    func set(_ data: (some StorageData)?, forKey key: StoreKey) throws { throw WriteError() }
+    func set(_ data: (some StorageData)?, forKey key: StoreKey) throws {
+        writeAttempts += 1
+        throw WriteError()
+    }
 
     func remove(forKey key: StoreKey) {}
+}
+
+@StorageActor
+private final class ObservedObjectStorage: DelegatedStorage {
+    private(set) var objectWrites = 0
+
+    override func set(object: Any?, forKey key: StoreKey) throws {
+        objectWrites += 1
+        try super.set(object: object, forKey: key)
+    }
 }
 
 @StorageActor
@@ -150,6 +164,113 @@ final class AuditCharacterizationTests: XCTestCase {
             XCTAssertNotNil(observer)
         }
         XCTAssertNil(observer)
+    }
+
+
+    func testGenericWriteReportsBackendFailureWithoutASecondWrite() async {
+        let backing = FailingWriteDelegate()
+        let storage = ObservedObjectStorage(backing, symmetricKey: SymmetricKey(size: .bits256))
+        var errors: [Error] = []
+        storage.errorClosure = { errors.append($0) }
+        storage.set("value" as String?, forKey: "entry")
+        XCTAssertEqual(storage.objectWrites, 1)
+        XCTAssertEqual(backing.writeAttempts, 1)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors.first is FailingWriteDelegate.WriteError)
+    }
+
+    func testWrapperInitialValuesOnlyFillMissingEntries() async {
+        let storage = makeStorage()
+        let plain = Store(wrappedValue: "first", storage, "plain")
+        plain.wrappedValue = "edited"
+        XCTAssertEqual(Store(wrappedValue: "another default", storage, "plain").wrappedValue, "edited")
+        let optional = Store(wrappedValue: nil as String?, storage, "plain")
+        XCTAssertEqual(optional.wrappedValue, "edited")
+        optional.wrappedValue = nil
+        XCTAssertNil(plain.wrappedValue)
+
+        let codable = CodableStore(wrappedValue: [1, 2], storage, "numbers")
+        XCTAssertEqual(codable.wrappedValue, [1, 2])
+        codable.wrappedValue = [3]
+        XCTAssertEqual(CodableStore(wrappedValue: [4], storage, "numbers").wrappedValue, [3])
+    }
+
+    func testNameBindingRequiresExplicitMigrationForLegacyEntries() async throws {
+        let backing = SingletonStorageDelegate()
+        let key = SymmetricKey(size: .bits256)
+        let callerTag = Data("account".utf8)
+        let legacy = makeStorage(delegate: backing, symmetricKey: key, authenticationTag: callerTag)
+        let bound = DelegatedStorage(backing, symmetricKey: key, entryAuthentication: .bound,
+                                     authenticationTag: callerTag)
+        let migration = DelegatedStorage(backing, symmetricKey: key, entryAuthentication: .migrateLegacy,
+                                         authenticationTag: callerTag)
+        var failures: [StorageError] = []
+        bound.errorClosure = { if let error = $0 as? StorageError { failures.append(error) } }
+
+        legacy.set("saved", forKey: "field")
+        XCTAssertEqual(migration.string(forKey: "field"), "saved")
+        XCTAssertNil(bound.string(forKey: "field"))
+        XCTAssertEqual(failures, [.legacyEntryRequiresMigration])
+        XCTAssertThrowsError(try bound.migrateEntry(forKey: "field"))
+        XCTAssertTrue(try migration.migrateEntry(forKey: "field"))
+        XCTAssertEqual(bound.string(forKey: "field"), "saved")
+        XCTAssertFalse(try migration.migrateEntry(forKey: "field"))
+        XCTAssertFalse(try migration.migrateEntry(forKey: "absent"))
+        var legacyFailure: StorageError?
+        legacy.errorClosure = { legacyFailure = $0 as? StorageError }
+        legacy.set("new value", forKey: "field")
+        XCTAssertEqual(legacyFailure, .entryRequiresBoundAuthentication)
+        XCTAssertEqual(bound.string(forKey: "field"), "saved")
+
+        bound.set("another", forKey: "other")
+        XCTAssertEqual(migration.string(forKey: "other"), "another")
+        let otherContext = DelegatedStorage(backing, symmetricKey: key, entryAuthentication: .migrateLegacy,
+                                            authenticationTag: Data("other account".utf8))
+        XCTAssertNil(otherContext.string(forKey: "field"))
+        XCTAssertThrowsError(try otherContext.migrateEntry(forKey: "field"))
+        XCTAssertEqual(bound.string(forKey: "field"), "saved")
+    }
+
+    func testExplicitUserDefaultsDataAPIsAddressSeparateEntries() async throws {
+        let suite = "SecurePropertyStorage.Data.\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let key = SymmetricKey(size: .bits256)
+        let storage = try XCTUnwrap(UserDefaultsStorage(suiteName: suite, symmetricKey: key,
+                                                        entryAuthentication: .bound))
+        let raw = Data([1, 2])
+        let encrypted = Data([3, 4])
+        try storage.setRawData(raw, forKey: "entry")
+        try storage.setEncryptedData(encrypted, forKey: "entry")
+        XCTAssertEqual(try storage.readRawData(forKey: "entry"), raw)
+        XCTAssertEqual(storage.readEncryptedData(forKey: "entry"), encrypted)
+        try storage.setEncryptedData(nil, forKey: "entry")
+        XCTAssertNil(storage.readEncryptedData(forKey: "entry"))
+        XCTAssertEqual(try storage.readRawData(forKey: "entry"), raw)
+    }
+
+    func testSecureObjectReadsAllowedClassesFromExistingArchives() async throws {
+        let storage = makeStorage()
+        try storage.set(object: "stored" as NSString, forKey: "object")
+        let value = try storage.secureObject(ofClasses: [NSString.self], forKey: "object") as? String
+        XCTAssertEqual(value, "stored")
+        XCTAssertNil(try storage.secureObject(ofClasses: [NSString.self], forKey: "missing"))
+    }
+
+
+    func testUserDefaultsRegistrationPreservesAnEntryWithAnUnexpectedBackingType() async throws {
+        let suite = "SecurePropertyStorage.registration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = try XCTUnwrap(UserDefaultsStorage(suiteName: suite,
+                                                        symmetricKey: SymmetricKey(size: .bits256)))
+        let entryName = makeStorage().hash("entry")
+        defaults.set(42, forKey: entryName)
+        var errors: [StorageError] = []
+        storage.errorClosure = { if let error = $0 as? StorageError { errors.append(error) } }
+        storage.register(defaults: ["entry": "default"])
+        storage.register(encodable: [1, 2], forKey: "entry")
+        XCTAssertEqual(defaults.integer(forKey: entryName), 42)
+        XCTAssertEqual(errors, [.invalidBackingRepresentation, .invalidBackingRepresentation])
     }
 
 }

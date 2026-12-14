@@ -237,5 +237,32 @@ final class KeychainPostQuantumTests: XCTestCase {
         XCTAssertEqual(restored, "saved")
     }
 
+
+    func testNameBoundKeychainMigratesExistingEntryInPlace() async throws {
+        let key = "test.bound.\(UUID().uuidString)"
+        let legacy = KeychainStorage()
+        let migration = KeychainStorage(entryAuthentication: .migrateLegacy)
+        let strict = KeychainStorage(entryAuthentication: .bound)
+        defer { strict.remove(forKey: key) }
+        legacy.set("existing data", forKey: key)
+        XCTAssertEqual(migration.string(forKey: key), "existing data")
+        XCTAssertTrue(try migration.migrateEntry(forKey: key))
+        XCTAssertEqual(strict.string(forKey: key), "existing data")
+        strict.set("updated data", forKey: key)
+        XCTAssertEqual(strict.string(forKey: key), "updated data")
+    }
+
+    func testUserDefaultInitialValuePreservesAnExistingEntry() async {
+        let key = "test.initial-value.\(UUID().uuidString)"
+        let initial = CodableUserDefault(wrappedValue: [1], key)
+        defer { initial.wrappedValue = nil }
+        XCTAssertEqual(initial.wrappedValue, [1])
+        initial.wrappedValue = [2]
+        let next = CodableUserDefault(wrappedValue: [3], key)
+        XCTAssertEqual(next.wrappedValue, [2])
+        let unseeded = CodableUserDefault(wrappedValue: nil as [Int]?, key)
+        XCTAssertEqual(unseeded.wrappedValue, [2])
+    }
+
 }
 // swiftlint:enable line_length
