@@ -18,6 +18,10 @@ open class InjectStorage: DelegatedStorage {
      */
     override open func array(forKey key: StoreKey) -> [Any]? { storage[hash(key)] }
 
+    override open func set(_ value: (some Any)?, forKey key: StoreKey) {
+        set(object: value, forKey: key)
+    }
+
     override open func set(object: Any?, forKey key: StoreKey) {
         let storeKey = hash(key)
         if let dependency = object {

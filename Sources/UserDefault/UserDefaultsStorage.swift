@@ -10,7 +10,7 @@ import Storage
 open class UserDefaultsStorage: Storage {
     /// `UserDefaultsStorage` shared instance.
     open class var standard: UserDefaultsStorage { shared }
-    private static let shared = UserDefaultsStorage()
+    private static let shared = UserDefaultsStorage.withKeychainKey()
     private var storage: DelegatedStorage!
     private let userDefaults: UserDefaults
 
@@ -26,9 +26,18 @@ open class UserDefaultsStorage: Storage {
      - Parameter authenticationTag: Custom additional `Data` to be authenticated.
      */
     public convenience init(authenticationTag: Data? = nil) {
-        self.init(suiteName: nil,
-                  symmetricKey: SymmetricKey.generate(),
-                  authenticationTag: authenticationTag)!
+        self.init(suiteName: nil, symmetricKey: SymmetricKey.generate(), authenticationTag: authenticationTag)!
+    }
+
+    /// Create a storage that loads its persistent key on demand and retries after a Keychain failure.
+    public static func withKeychainKey(authenticationTag: Data? = nil) -> UserDefaultsStorage {
+        // Construct the base class through its existing initializer to preserve initializer inheritance.
+        // The construction key is discarded before exposing the instance or accessing backing data.
+        let instance = UserDefaultsStorage(suiteName: nil, symmetricKey: SymmetricKey(size: .bits256))!
+        instance.storage = DelegatedStorage(UserDefaultsDelegate(instance),
+                                            symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
+                                            authenticationTag: authenticationTag)
+        return instance
     }
 
     /**
@@ -44,10 +53,10 @@ open class UserDefaultsStorage: Storage {
         guard
             let userDefaults = UserDefaults(suiteName: suitename)
         else {
-            fatalError("Unable to initialize UserDefaults.")
+            return nil
         }
         self.userDefaults = userDefaults
-        storage = DelegatedStorage(self,
+        storage = DelegatedStorage(UserDefaultsDelegate(self),
                                    symmetricKey: symmetricKey,
                                    authenticationTag: authenticationTag)
     }
@@ -276,4 +285,18 @@ open class UserDefaultsStorage: Storage {
     open func set(_ url: URL?, forKey defaultName: StoreKey) {
         storage.set(url, forKey: defaultName)
     }
+}
+
+
+@StorageActor
+private final class UserDefaultsDelegate: StorageDelegate {
+    private weak var owner: UserDefaultsStorage?
+
+    init(_ owner: UserDefaultsStorage) { self.owner = owner }
+
+    func data<D: StorageData>(forKey key: StoreKey) -> D? { owner?.data(forKey: key) }
+
+    func set(_ data: (some StorageData)?, forKey key: StoreKey) { owner?.set(data, forKey: key) }
+
+    func remove(forKey key: StoreKey) { owner?.remove(forKey: key) }
 }

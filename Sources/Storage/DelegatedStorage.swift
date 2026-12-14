@@ -18,7 +18,8 @@ public enum StorageError: Error, Equatable {
 open class DelegatedStorage: Storage {
     /// `StorageDelegate` that stores `StorageData`.
     public let delegate: StorageDelegate?
-    private let symmetricKey: SymmetricKey?
+    private var symmetricKey: SymmetricKey?
+    private var symmetricKeyProvider: (() throws -> SymmetricKey)?
     private let authenticationTag: Data?
     /// Error closure to handle encryption, decoding and `StorageDelegate` errors.
     open var errorClosure: StorageErrorClosure?
@@ -38,16 +39,41 @@ open class DelegatedStorage: Storage {
                 errorClosure: StorageErrorClosure? = nil) {
         self.delegate = delegate
         self.symmetricKey = symmetricKey
+        symmetricKeyProvider = nil
         self.authenticationTag = authenticationTag
         self.errorClosure = errorClosure
     }
 
+    /// Create storage that resolves its symmetric key on demand. A successful load is cached;
+    /// failures are reported by storage operations and retried on subsequent access.
+    public convenience init(_ delegate: StorageDelegate,
+                            symmetricKeyProvider: @escaping () throws -> SymmetricKey,
+                            authenticationTag: Data? = nil,
+                            errorClosure: StorageErrorClosure? = nil) {
+        self.init(delegate, authenticationTag: authenticationTag, errorClosure: errorClosure)
+        self.symmetricKeyProvider = symmetricKeyProvider
+    }
+
+    private func resolvedSymmetricKey() throws -> SymmetricKey {
+        if let symmetricKey { return symmetricKey }
+        guard let symmetricKeyProvider else { throw StorageError.missingSymmetricKey }
+        let key = try symmetricKeyProvider()
+        symmetricKey = key
+        return key
+    }
+
     open func register(defaults registrationDictionary: [StoreKey: Any]) {
-        for (key, value) in registrationDictionary {
-            if let _: Data = data(forKey: key) {
-                continue
+        guard let delegate else {
+            for (key, value) in registrationDictionary {
+                if (data(forKey: key) as Data?) == nil { set(value, forKey: key) }
             }
-            set(value, forKey: key)
+            return
+        }
+        for (key, value) in registrationDictionary {
+            reportErrors {
+                let existing: Data? = try delegate.data(forKey: hash(key))
+                if existing == nil { set(value, forKey: key) }
+            }
         }
     }
 
@@ -163,21 +189,20 @@ open class DelegatedStorage: Storage {
             guard let data: Data = try delegate?.data(forKey: hash(key)) else {
                 return nil
             }
-            guard let symmetricKey else {
-                throw StorageError.missingSymmetricKey
-            }
-            let sealedBox = try AES.GCM.SealedBox(combined: data)
-            if let authenticationTag {
-                return try AES.GCM.open(sealedBox,
-                                        using: symmetricKey,
-                                        authenticating: authenticationTag) as? D
-            }
-            return try AES.GCM.open(sealedBox,
-                                    using: symmetricKey) as? D
+            let symmetricKey = try resolvedSymmetricKey()
+            return try openSealedData(data, using: symmetricKey) as? D
         } catch {
             errorClosure?(error)
             return nil
         }
+    }
+
+    private func openSealedData(_ data: Data, using symmetricKey: SymmetricKey) throws -> Data {
+        let sealedBox = try AES.GCM.SealedBox(combined: data)
+        if let authenticationTag {
+            return try AES.GCM.open(sealedBox, using: symmetricKey, authenticating: authenticationTag)
+        }
+        return try AES.GCM.open(sealedBox, using: symmetricKey)
     }
 
     open func set(_ value: Int, forKey key: StoreKey) {
@@ -254,18 +279,20 @@ open class DelegatedStorage: Storage {
             remove(forKey: key)
             return
         }
-        guard let symmetricKey else {
-            throw StorageError.missingSymmetricKey
+        let symmetricKey = try resolvedSymmetricKey()
+        let entryName = hash(key)
+        if symmetricKeyProvider != nil, let existing: Data = try delegate?.data(forKey: entryName) {
+            _ = try openSealedData(existing, using: symmetricKey)
         }
         if let authenticationTag {
             let sealedBox = try AES.GCM.seal(bytes.data,
                                              using: symmetricKey,
                                              authenticating: authenticationTag)
-            try delegate?.set(sealedBox.combined, forKey: hash(key))
+            try delegate?.set(sealedBox.combined, forKey: entryName)
         } else {
             let sealedBox = try AES.GCM.seal(bytes.data,
                                              using: symmetricKey)
-            try delegate?.set(sealedBox.combined, forKey: hash(key))
+            try delegate?.set(sealedBox.combined, forKey: entryName)
         }
     }
 
