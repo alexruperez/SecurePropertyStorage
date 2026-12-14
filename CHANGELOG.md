@@ -2,6 +2,17 @@
 
 ## Next Version
 
+## 1.0.1
+
+#### Security and reliability
+
+- Default persistent storage retries Keychain access and reports failures through `errorClosure`. Ordinary writes on that path preserve an existing entry if it cannot be authenticated.
+- Registering defaults preserves existing backing data. Primitive setters and `UserDefaultsStorage.errorClosure` expose storage errors.
+- Update existing Keychain items without deleting them first. Added `SymmetricKey.loadOrGenerate()` and `UserDefaultsStorage.withKeychainKey()` for callers that manage storage explicitly.
+- The existing encrypted value format, Keychain account names and deployment targets remain compatible.
+
+Thank you to [@gliadev](https://github.com/gliadev) for the private audit, responsible disclosure, fixes and regression tests.
+
 ## 1.0.0
 
 #### Features

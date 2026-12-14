@@ -14,11 +14,11 @@
 
 ## 🌟 Features
 
-`@UserDefault`, `@Keychain` and `@Singleton` hash storage entry names (`StoreKey`) with [SHA-512](https://en.wikipedia.org/wiki/SHA-2) and encrypt and authenticate serialized values with [AES-GCM](https://en.wikipedia.org/wiki/Galois/Counter_Mode). The default symmetric encryption key is 256 bits and is loaded from or generated in the Keychain. Custom storage configurations can supply their own symmetric key.
+`@UserDefault`, `@Keychain` and `@Singleton` hash storage entry names (`StoreKey`) with [SHA-512](https://en.wikipedia.org/wiki/SHA-2) and encrypt and authenticate serialized values with [AES-GCM](https://en.wikipedia.org/wiki/Galois/Counter_Mode). The default symmetric encryption key is 256 bits and is loaded from or generated in the Keychain. `UserDefaultsStorage.standard` and the default `KeychainStorage` initializer retry Keychain access on subsequent operations after a failure. `SingletonStorage` uses a process-local key with its built-in in-memory delegate. Custom storage configurations can supply their own symmetric key.
 
 Version 1.0.0 also supports storing CryptoKit **post-quantum keys** (ML-KEM, ML-DSA and hybrid X-Wing), including supported Secure Enclave key types. This extends the types of keys you can persist; the storage encryption remains AES-GCM. See [Post-quantum keys](#-post-quantum-keys-ios-26--macos-26-and-later) for availability and examples.
 
-`@Inject` keeps dependency instances in memory without serializing or encrypting them. Keychain access depends on entitlements, accessibility and sharing settings. See [Security scope and limitations](https://github.com/alexruperez/SecurePropertyStorage/blob/main/SECURITY.md#storage-protection-and-key-management), including the temporary-key fallback in `SymmetricKey.generate()`; the library does not guarantee application-wide security.
+`@Inject` keeps dependency instances in memory without serializing or encrypting them. Keychain access depends on entitlements, accessibility and sharing settings. See [Security scope and limitations](https://github.com/alexruperez/SecurePropertyStorage/blob/main/SECURITY.md#storage-protection-and-key-management), including guidance on Keychain failures and explicit key management.
 
 ## 🐒 Basic usage
 
@@ -32,7 +32,7 @@ Optionally, you can assign a default value to the property that will be encrypte
 var yourProperty: YourType? = yourDefaultValueIfNeeded
 ```
 
-[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. It is not a subclass of `UserDefaults`; its low-level `data(forKey:)` and `set(_:forKey:)` methods access the backing bytes directly.
+[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. Its low-level `data(forKey:)` and `set(_:forKey:)` methods access the backing bytes directly. Use `UserDefaultsStorage.withKeychainKey()` for new explicit instances with the same retry behavior as `standard`, or supply your own symmetric key and suite.
 
 ### @Keychain
 
@@ -447,7 +447,7 @@ Post-quantum key support requires iOS / macOS / tvOS / watchOS / visionOS **26.0
 #### You can use the [Swift Package Manager](https://github.com/apple/swift-package-manager) by declaring SecurePropertyStorage as a dependency in your `Package.swift` file:
 
 ```swift
-.package(url: "https://github.com/alexruperez/SecurePropertyStorage", from: "1.0.0")
+.package(url: "https://github.com/alexruperez/SecurePropertyStorage", from: "1.0.1")
 ```
 
 By default, all property wrappers are installed and you can `import` them, but if you want, you can install only some of them:
