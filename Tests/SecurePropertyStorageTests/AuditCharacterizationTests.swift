@@ -242,9 +242,9 @@ final class AuditCharacterizationTests: XCTestCase {
         try storage.setRawData(raw, forKey: "entry")
         try storage.setEncryptedData(encrypted, forKey: "entry")
         XCTAssertEqual(try storage.readRawData(forKey: "entry"), raw)
-        XCTAssertEqual(storage.readEncryptedData(forKey: "entry"), encrypted)
+        XCTAssertEqual(try storage.readEncryptedData(forKey: "entry"), encrypted)
         try storage.setEncryptedData(nil, forKey: "entry")
-        XCTAssertNil(storage.readEncryptedData(forKey: "entry"))
+        XCTAssertNil(try storage.readEncryptedData(forKey: "entry"))
         XCTAssertEqual(try storage.readRawData(forKey: "entry"), raw)
     }
 
@@ -271,6 +271,41 @@ final class AuditCharacterizationTests: XCTestCase {
         storage.register(encodable: [1, 2], forKey: "entry")
         XCTAssertEqual(defaults.integer(forKey: entryName), 42)
         XCTAssertEqual(errors, [.invalidBackingRepresentation, .invalidBackingRepresentation])
+    }
+
+
+    func testDeferredKeyWriteRequiresExplicitResetOfAnUnreadableEntry() async throws {
+        let backing = SingletonStorageDelegate()
+        let original = makeStorage(delegate: backing, symmetricKey: SymmetricKey(size: .bits256))
+        let current = DelegatedStorage(backing, symmetricKeyProvider: { SymmetricKey(size: .bits256) })
+        let key = "entry"
+        let before = Data("original".utf8)
+        let after = Data("replacement".utf8)
+        try original.set(before, forKey: key)
+
+        XCTAssertThrowsError(try current.set(after, forKey: key)) { error in
+            XCTAssertEqual(error as? StorageError, .existingEntryCannotBeAuthenticated)
+        }
+        XCTAssertEqual(try original.readAuthenticatedData(forKey: key), before)
+
+        try current.set(nil as Data?, forKey: key)
+        XCTAssertNil(try current.readAuthenticatedData(forKey: key))
+        try current.set(after, forKey: key)
+        XCTAssertEqual(try current.readAuthenticatedData(forKey: key), after)
+    }
+
+    func testEncryptedUserDefaultsReadDistinguishesAbsenceFromAnAuthenticationFailure() async throws {
+        let suite = "SecurePropertyStorage.Read.\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let writer = try XCTUnwrap(UserDefaultsStorage(suiteName: suite,
+                                                        symmetricKey: SymmetricKey(size: .bits256)))
+        let reader = try XCTUnwrap(UserDefaultsStorage(suiteName: suite,
+                                                        symmetricKey: SymmetricKey(size: .bits256)))
+        let saved = Data([1, 2, 3])
+        XCTAssertNil(try reader.readEncryptedData(forKey: "entry"))
+        try writer.setEncryptedData(saved, forKey: "entry")
+        XCTAssertThrowsError(try reader.readEncryptedData(forKey: "entry"))
+        XCTAssertEqual(try writer.readEncryptedData(forKey: "entry"), saved)
     }
 
 }

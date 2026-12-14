@@ -109,8 +109,9 @@ open class UserDefaultsStorage: Storage {
     }
 
     /// Read and decrypt bytes previously written by `setEncryptedData(_:forKey:)`.
-    public func readEncryptedData(forKey key: StoreKey) -> Data? {
-        storage.data(forKey: key)
+    /// A missing entry returns `nil`; key access and authentication failures are thrown to the caller.
+    public func readEncryptedData(forKey key: StoreKey) throws -> Data? {
+        try storage.readAuthenticatedData(forKey: key)
     }
 
     /// Encrypt and authenticate raw bytes before storing them. Pass `nil` to remove the encrypted entry.

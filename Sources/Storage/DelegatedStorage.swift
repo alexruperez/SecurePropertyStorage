@@ -10,6 +10,8 @@ public enum StorageError: Error, Equatable {
     case missingSymmetricKey
     /// The configured symmetric key is not a valid AES key size.
     case invalidSymmetricKeySize
+    /// Replacement was refused because the existing entry could not be authenticated with this configuration.
+    case existingEntryCannotBeAuthenticated
     /// Strict name binding requires the entry to be migrated before use.
     case legacyEntryRequiresMigration
     /// A legacy writer cannot replace an entry written in a name-bound format.
@@ -262,16 +264,19 @@ open class DelegatedStorage: Storage {
 
     open func data<D: StorageData>(forKey key: StoreKey) -> D? {
         do {
-            let entryName = hash(key)
-            guard let data: Data = try delegate?.data(forKey: entryName) else {
-                return nil
-            }
-            let symmetricKey = try resolvedSymmetricKey()
-            return try openSealedData(data, entryName: entryName, using: symmetricKey) as? D
+            return try readAuthenticatedData(forKey: key) as? D
         } catch {
             errorClosure?(error)
             return nil
         }
+    }
+
+    /// Open a stored entry. Returns `nil` only when there is no entry, and throws when
+    /// the backing store, key provider, or authenticated decryption fails.
+    public func readAuthenticatedData(forKey key: StoreKey) throws -> Data? {
+        let entryName = hash(key)
+        guard let data: Data = try delegate?.data(forKey: entryName) else { return nil }
+        return try openSealedData(data, entryName: entryName, using: resolvedSymmetricKey())
     }
 
     private func openSealedData(_ data: Data, entryName: String, using symmetricKey: SymmetricKey) throws -> Data {
@@ -417,7 +422,11 @@ open class DelegatedStorage: Storage {
                 throw StorageError.entryRequiresBoundAuthentication
             }
             if symmetricKeyProvider != nil || entryAuthentication != .legacy {
-                _ = try openSealedData(existing, entryName: entryName, using: symmetricKey)
+                do {
+                    _ = try openSealedData(existing, entryName: entryName, using: symmetricKey)
+                } catch CryptoKitError.authenticationFailure {
+                    throw StorageError.existingEntryCannotBeAuthenticated
+                }
             }
         }
         try delegate?.set(try seal(bytes.data, entryName: entryName, using: symmetricKey), forKey: entryName)
