@@ -42,6 +42,16 @@ open class KeychainStorage: DelegatedStorage {
                   authenticationTag: authenticationTag,
                   errorClosure: errorClosure)
     }
+
+    /// Create Keychain storage with an explicit name-binding or migration policy.
+    public convenience init(_ delegate: StorageDelegate = KeychainStorageDelegate(),
+                            entryAuthentication: EntryAuthentication,
+                            authenticationTag: Data? = nil,
+                            errorClosure: StorageErrorClosure? = nil) {
+        self.init(delegate, symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
+                  entryAuthentication: entryAuthentication, authenticationTag: authenticationTag,
+                  errorClosure: errorClosure)
+    }
 }
 
 /// `KeychainStorageDelegate` conforming `StorageDelegate` protocol.

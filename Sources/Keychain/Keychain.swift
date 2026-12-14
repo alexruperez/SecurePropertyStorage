@@ -20,7 +20,7 @@ open class Keychain<Value>: StorePropertyWrapper<KeychainStorage> {
      */
     public convenience init(wrappedValue: Value?, _ key: StoreKey) {
         self.init(key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(defaults: [key: wrappedValue]) }
     }
 
     /// Property wrapper stored value.
@@ -79,7 +79,7 @@ open class CodableKeychain<Value: Codable>: StorePropertyWrapper<KeychainStorage
      */
     public convenience init(wrappedValue: Value?, _ key: StoreKey) {
         self.init(key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(encodable: wrappedValue, forKey: key) }
     }
 
     /// Property wrapper stored value.

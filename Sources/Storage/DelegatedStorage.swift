@@ -8,6 +8,30 @@ public typealias StorageErrorClosure = (Error) -> Void
 public enum StorageError: Error, Equatable {
     /// The storage has no symmetric key, so values can't be sealed or opened.
     case missingSymmetricKey
+    /// The configured symmetric key is not a valid AES key size.
+    case invalidSymmetricKeySize
+    /// Strict name binding requires the entry to be migrated before use.
+    case legacyEntryRequiresMigration
+    /// A legacy writer cannot replace an entry written in a name-bound format.
+    case entryRequiresBoundAuthentication
+    /// The entry uses an unsupported version of the name-bound envelope.
+    case unsupportedEntryFormat
+    /// A sealed box could not be represented in the persisted combined form.
+    case unavailableCombinedRepresentation
+    /// A backing entry exists but does not contain a sealed byte representation.
+    case invalidBackingRepresentation
+    /// Explicit migration requires a storage configured with `.migrateLegacy`.
+    case entryMigrationRequiresMigrationMode
+}
+
+/// Selects how entry names are authenticated by the encrypted storage format.
+public enum EntryAuthentication: Sendable, Equatable {
+    /// Keep the existing format and its original additional authenticated data.
+    case legacy
+    /// Read and write name-bound entries. Legacy entries must be migrated explicitly first.
+    case bound
+    /// Read legacy entries and write name-bound entries. Use only during migration.
+    case migrateLegacy
 }
 
 /// Storage that hashes entry names with SHA-512 and encrypts and authenticates serialized values with AES-GCM.
@@ -21,6 +45,14 @@ open class DelegatedStorage: Storage {
     private var symmetricKey: SymmetricKey?
     private var symmetricKeyProvider: (() throws -> SymmetricKey)?
     private let authenticationTag: Data?
+    private var entryAuthentication = EntryAuthentication.legacy
+    private static let envelopeMagic = Data("SecurePropStore!".utf8)
+    private static let envelopeVersion: UInt8 = 1
+    private static let boundKeyContext = Data("SecurePropertyStorage:entry-encryption:v1".utf8)
+
+    // A generic write may fall back to Codable if archiving fails. The marker is scoped
+    // to the synchronous call on this storage so the open object setter remains usable.
+    private var objectKeyWithFallback: StoreKey?
     /// Error closure to handle encryption, decoding and `StorageDelegate` errors.
     open var errorClosure: StorageErrorClosure?
 
@@ -54,10 +86,37 @@ open class DelegatedStorage: Storage {
         self.symmetricKeyProvider = symmetricKeyProvider
     }
 
+    /// Create storage with an explicit name-binding or migration policy.
+    public convenience init(_ delegate: StorageDelegate,
+                            symmetricKey: SymmetricKey,
+                            entryAuthentication: EntryAuthentication,
+                            authenticationTag: Data? = nil,
+                            errorClosure: StorageErrorClosure? = nil) {
+        self.init(delegate, symmetricKey: symmetricKey, authenticationTag: authenticationTag, errorClosure: errorClosure)
+        self.entryAuthentication = entryAuthentication
+    }
+
+    /// Create storage with a deferred key and an explicit name-binding or migration policy.
+    public convenience init(_ delegate: StorageDelegate,
+                            symmetricKeyProvider: @escaping () throws -> SymmetricKey,
+                            entryAuthentication: EntryAuthentication,
+                            authenticationTag: Data? = nil,
+                            errorClosure: StorageErrorClosure? = nil) {
+        self.init(delegate, symmetricKeyProvider: symmetricKeyProvider,
+                  authenticationTag: authenticationTag, errorClosure: errorClosure)
+        self.entryAuthentication = entryAuthentication
+    }
+
     private func resolvedSymmetricKey() throws -> SymmetricKey {
-        if let symmetricKey { return symmetricKey }
-        guard let symmetricKeyProvider else { throw StorageError.missingSymmetricKey }
-        let key = try symmetricKeyProvider()
+        let key: SymmetricKey
+        if let symmetricKey {
+            key = symmetricKey
+        } else if let symmetricKeyProvider {
+            key = try symmetricKeyProvider()
+        } else {
+            throw StorageError.missingSymmetricKey
+        }
+        guard [128, 192, 256].contains(key.bitCount) else { throw StorageError.invalidSymmetricKeySize }
         symmetricKey = key
         return key
     }
@@ -70,10 +129,19 @@ open class DelegatedStorage: Storage {
             return
         }
         for (key, value) in registrationDictionary {
-            reportErrors {
-                let existing: Data? = try delegate.data(forKey: hash(key))
-                if existing == nil { set(value, forKey: key) }
-            }
+            registerIfMissing(key, in: delegate) { set(value, forKey: key) }
+        }
+    }
+
+    open func register(encodable: Encodable, forKey key: StoreKey) {
+        guard let delegate else { return }
+        registerIfMissing(key, in: delegate) { set(encodable: encodable, forKey: key) }
+    }
+
+    private func registerIfMissing(_ key: StoreKey, in delegate: StorageDelegate, write: () -> Void) {
+        reportErrors {
+            let existing: Data? = try delegate.data(forKey: hash(key))
+            if existing == nil { write() }
         }
     }
 
@@ -107,6 +175,14 @@ open class DelegatedStorage: Storage {
         unarchiver.requiresSecureCoding = false
         defer { unarchiver.finishDecoding() }
         return try unarchiver.decodeTopLevelObject(forKey: NSKeyedArchiveRootObjectKey)
+    }
+
+    /// Decode an archived object using an explicit allowlist of classes. The list must include
+    /// the allowed classes used anywhere in the object graph. The original object API remains
+    /// available for existing archives whose classes do not implement `NSSecureCoding`.
+    public func secureObject(ofClasses classes: [AnyClass], forKey key: StoreKey) throws -> Any? {
+        guard let data: Data = data(forKey: key) else { return nil }
+        return try NSKeyedUnarchiver.unarchivedObject(ofClasses: classes, from: data)
     }
 
     open func decodable<D: Decodable>(forKey key: StoreKey) -> D? {
@@ -186,23 +262,71 @@ open class DelegatedStorage: Storage {
 
     open func data<D: StorageData>(forKey key: StoreKey) -> D? {
         do {
-            guard let data: Data = try delegate?.data(forKey: hash(key)) else {
+            let entryName = hash(key)
+            guard let data: Data = try delegate?.data(forKey: entryName) else {
                 return nil
             }
             let symmetricKey = try resolvedSymmetricKey()
-            return try openSealedData(data, using: symmetricKey) as? D
+            return try openSealedData(data, entryName: entryName, using: symmetricKey) as? D
         } catch {
             errorClosure?(error)
             return nil
         }
     }
 
-    private func openSealedData(_ data: Data, using symmetricKey: SymmetricKey) throws -> Data {
+    private func openSealedData(_ data: Data, entryName: String, using symmetricKey: SymmetricKey) throws -> Data {
+        if entryAuthentication != .legacy, data.starts(with: Self.envelopeMagic) {
+            let envelope = data.dropFirst(Self.envelopeMagic.count)
+            guard envelope.first == Self.envelopeVersion else {
+                throw StorageError.unsupportedEntryFormat
+            }
+            let sealedBox = try AES.GCM.SealedBox(combined: envelope.dropFirst())
+            return try AES.GCM.open(sealedBox, using: boundKey(from: symmetricKey), authenticating: boundAAD(entryName))
+        }
+        guard entryAuthentication != .bound else { throw StorageError.legacyEntryRequiresMigration }
         let sealedBox = try AES.GCM.SealedBox(combined: data)
         if let authenticationTag {
             return try AES.GCM.open(sealedBox, using: symmetricKey, authenticating: authenticationTag)
         }
         return try AES.GCM.open(sealedBox, using: symmetricKey)
+    }
+
+    private func boundKey(from symmetricKey: SymmetricKey) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: symmetricKey, info: Self.boundKeyContext, outputByteCount: 32)
+    }
+
+    private func boundAAD(_ entryName: String) -> Data {
+        // The SHA-512 entry name has a fixed length. The remaining bytes are caller-supplied AAD.
+        Self.envelopeMagic + Data([Self.envelopeVersion]) + Data(entryName.utf8) + (authenticationTag ?? Data())
+    }
+
+    private func seal(_ bytes: Data, entryName: String, using symmetricKey: SymmetricKey) throws -> Data {
+        let box: AES.GCM.SealedBox
+        if entryAuthentication != .legacy {
+            box = try AES.GCM.seal(bytes, using: boundKey(from: symmetricKey), authenticating: boundAAD(entryName))
+        } else if let authenticationTag {
+            box = try AES.GCM.seal(bytes, using: symmetricKey, authenticating: authenticationTag)
+        } else {
+            box = try AES.GCM.seal(bytes, using: symmetricKey)
+        }
+        guard let combined = box.combined else { throw StorageError.unavailableCombinedRepresentation }
+        if entryAuthentication == .legacy { return combined }
+        return Self.envelopeMagic + Data([Self.envelopeVersion]) + combined
+    }
+
+    /// Authenticate and re-seal one legacy entry under its original name while in `.migrateLegacy`.
+    /// Returns `false` when the entry is missing or is already bound. Quiesce other writers while
+    /// migrating a shared backend. A failed authentication leaves the entry untouched.
+    @discardableResult
+    public func migrateEntry(forKey key: StoreKey) throws -> Bool {
+        guard entryAuthentication == .migrateLegacy else { throw StorageError.entryMigrationRequiresMigrationMode }
+        let entryName = hash(key)
+        guard let delegate, let data: Data = try delegate.data(forKey: entryName) else { return false }
+        let key = try resolvedSymmetricKey()
+        let plaintext = try openSealedData(data, entryName: entryName, using: key)
+        guard !data.starts(with: Self.envelopeMagic) else { return false }
+        try delegate.set(try seal(plaintext, entryName: entryName, using: key), forKey: entryName)
+        return true
     }
 
     open func set(_ value: Int, forKey key: StoreKey) {
@@ -230,18 +354,15 @@ open class DelegatedStorage: Storage {
     }
 
     open func set(_ value: (some Any)?, forKey key: StoreKey) {
-        do {
+        reportErrors {
             if let storageKey = value as? StorageKeyConvertible {
                 try set(storageKey.storageRepresentation, forKey: key)
-                return
+            } else {
+                let previousKey = objectKeyWithFallback
+                objectKeyWithFallback = key
+                defer { objectKeyWithFallback = previousKey }
+                try set(object: value, forKey: key)
             }
-            try set(object: value, forKey: key)
-        } catch {
-            guard let encodable = value as? Encodable else {
-                errorClosure?(error)
-                return
-            }
-            set(encodable: encodable, forKey: key)
         }
     }
 
@@ -256,8 +377,18 @@ open class DelegatedStorage: Storage {
             remove(forKey: key)
             return
         }
-        let data = try NSKeyedArchiver.archivedData(withRootObject: object,
-                                                    requiringSecureCoding: object is NSSecureCoding)
+        let previousKey = objectKeyWithFallback
+        objectKeyWithFallback = nil
+        defer { objectKeyWithFallback = previousKey }
+        let data: Data
+        do {
+            data = try NSKeyedArchiver.archivedData(withRootObject: object,
+                                                   requiringSecureCoding: object is NSSecureCoding)
+        } catch {
+            guard previousKey == key, let encodable = object as? Encodable else { throw error }
+            set(encodable: encodable, forKey: key)
+            return
+        }
         try set(data, forKey: key)
     }
 
@@ -281,19 +412,15 @@ open class DelegatedStorage: Storage {
         }
         let symmetricKey = try resolvedSymmetricKey()
         let entryName = hash(key)
-        if symmetricKeyProvider != nil, let existing: Data = try delegate?.data(forKey: entryName) {
-            _ = try openSealedData(existing, using: symmetricKey)
+        if let existing: Data = try delegate?.data(forKey: entryName) {
+            if entryAuthentication == .legacy, existing.starts(with: Self.envelopeMagic) {
+                throw StorageError.entryRequiresBoundAuthentication
+            }
+            if symmetricKeyProvider != nil || entryAuthentication != .legacy {
+                _ = try openSealedData(existing, entryName: entryName, using: symmetricKey)
+            }
         }
-        if let authenticationTag {
-            let sealedBox = try AES.GCM.seal(bytes.data,
-                                             using: symmetricKey,
-                                             authenticating: authenticationTag)
-            try delegate?.set(sealedBox.combined, forKey: entryName)
-        } else {
-            let sealedBox = try AES.GCM.seal(bytes.data,
-                                             using: symmetricKey)
-            try delegate?.set(sealedBox.combined, forKey: entryName)
-        }
+        try delegate?.set(try seal(bytes.data, entryName: entryName, using: symmetricKey), forKey: entryName)
     }
 
     open func remove(forKey key: StoreKey) {

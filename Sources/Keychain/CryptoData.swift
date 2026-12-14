@@ -59,6 +59,7 @@ extension SymmetricKey: StorageData {
      become unreadable when the temporary key is lost. Supply your own symmetric key to the storage initializer
      when your application requires explicit key-lifecycle or failure handling.
      */
+    @available(*, deprecated, message: "Use the throwing SymmetricKey.loadOrGenerate() to avoid temporary keys.")
     public static func generate(key: String = "SecurePropertyStorage.SymmetricKey",
                                 accessible: CFString = kSecAttrAccessibleWhenUnlocked,
                                 accessGroup: String? = nil,

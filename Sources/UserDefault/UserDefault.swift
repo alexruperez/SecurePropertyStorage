@@ -20,7 +20,7 @@ open class UserDefault<Value>: StorePropertyWrapper<UserDefaultsStorage> {
      */
     public convenience init(wrappedValue: Value?, _ key: StoreKey) {
         self.init(key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(defaults: [key: wrappedValue]) }
     }
 
     /// Property wrapper stored value.
@@ -79,7 +79,7 @@ open class CodableUserDefault<Value: Codable>: StorePropertyWrapper<UserDefaults
      */
     public convenience init(wrappedValue: Value?, _ key: StoreKey) {
         self.init(key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(encodable: wrappedValue, forKey: key) }
     }
 
     /// Property wrapper stored value.
