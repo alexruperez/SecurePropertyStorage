@@ -25,14 +25,14 @@ Version 1.0.0 also supports storing CryptoKit **post-quantum keys** (ML-KEM, ML-
 ### @UserDefault
 
 This property wrapper will store your property in [UserDefaults](https://developer.apple.com/documentation/foundation/userdefaults) using `StoreKey` (any `String` but i recommend you a String typed enum).
-Optionally, you can assign a default value to the property that will be encrypted and stored at initialization.
+An optional wrapper writes a non-nil initial value only when the entry is missing. Creating another wrapper preserves the stored value. An initial `nil` makes no write. Assigning `nil` later explicitly removes the encrypted entry. If you implement your own `Storage` for `@CodableStore`, implement `register(encodable:forKey:)` using your backend's reliable existence check. The default does not write when the backend cannot distinguish an absent entry from a failed read.
 
 ```swift
 @UserDefault(<#StoreKey#>)
 var yourProperty: YourType? = yourDefaultValueIfNeeded
 ```
 
-[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. Its low-level `data(forKey:)` and `set(_:forKey:)` methods access the backing bytes directly. Use `UserDefaultsStorage.withKeychainKey()` for new explicit instances with the same retry behavior as `standard`, or supply your own symmetric key and suite.
+[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. Use `setEncryptedData(_:forKey:)` and `readEncryptedData(forKey:)` for sensitive byte buffers. `setRawData(_:forKey:)` and `readRawData(forKey:)` explicitly access the backing store. The old low-level overloads still access the backing bytes directly and are deprecated. Use `UserDefaultsStorage.withKeychainKey()` for new explicit instances with the same retry behavior as `standard`, or supply your own symmetric key and suite.
 
 ### @Keychain
 
@@ -311,6 +311,14 @@ var yourDependency: YourProtocol?
 ```
 </details>
 
+## Authenticate entry names (opt-in)
+
+By default, storage still reads and writes the legacy AES-GCM format. Opt in with `entryAuthentication: .bound` when you need each entry authenticated under its own name. This format derives a separate encryption key from the configured symmetric key. Use the same key and stable `authenticationTag` across instances. If independent stores share a symmetric key and may reuse entry names, give each store a distinct stable `authenticationTag`.
+
+For an existing store, stop other writers and preserve a backup before migrating. Earlier versions and raw backing-store writers cannot enforce the compatibility checks in 1.1.0. Reopen the same store using `.migrateLegacy`, the original key, and the original `authenticationTag`. Call `try migrateEntry(forKey:)` for each entry managed by the app. Already migrated or absent entries are safe to retry. Check failures before enabling `.bound`. Migration mode can still read legacy entries, so use `.bound` after migration to require name binding. Versions earlier than 1.1.0 cannot read entries written in the new format. Neither mode provides freshness or rollback protection.
+
+Use the entry-authentication initializer on `DelegatedStorage` or `KeychainStorage`, or `UserDefaultsStorage.withKeychainKey(entryAuthentication:)`. The standard storages and existing initializers keep the earlier format unless you opt in through an explicit instance.
+
 ## 🔮 Post-quantum keys (iOS 26 / macOS 26 and later)
 
 `ML-KEM-768`, `ML-KEM-1024`, `ML-DSA-65`, `ML-DSA-87` and `X-Wing` (`XWingMLKEM768X25519`) keys from CryptoKit can be stored in any storage, including `@Keychain`, exactly like any other value.
@@ -447,7 +455,7 @@ Post-quantum key support requires iOS / macOS / tvOS / watchOS / visionOS **26.0
 #### You can use the [Swift Package Manager](https://github.com/apple/swift-package-manager) by declaring SecurePropertyStorage as a dependency in your `Package.swift` file:
 
 ```swift
-.package(url: "https://github.com/alexruperez/SecurePropertyStorage", from: "1.0.1")
+.package(url: "https://github.com/alexruperez/SecurePropertyStorage", from: "1.1.0")
 ```
 
 By default, all property wrappers are installed and you can `import` them, but if you want, you can install only some of them:
