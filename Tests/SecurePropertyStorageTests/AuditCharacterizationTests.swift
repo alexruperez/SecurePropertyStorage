@@ -111,4 +111,45 @@ final class AuditCharacterizationTests: XCTestCase {
         }
         XCTAssertEqual(nonces.count, 256)
     }
+
+    func testDeferredKeyRetriesAndThenReadsExistingValues() async throws {
+        let delegate = SingletonStorageDelegate()
+        let key = SymmetricKey(size: .bits256)
+        let original = makeStorage(delegate: delegate, symmetricKey: key)
+        original.set("saved value", forKey: "entry")
+        var keyIsAvailable = false
+        var calls = 0
+        var errors = 0
+        let storage = DelegatedStorage(delegate, symmetricKeyProvider: {
+            calls += 1
+            guard keyIsAvailable else { throw FailingWriteDelegate.WriteError() }
+            return key
+        }, errorClosure: { _ in errors += 1 })
+
+        storage.register(defaults: ["entry": "default"])
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(errors, 0)
+        storage.set("pending", forKey: "entry")
+        XCTAssertEqual(errors, 1)
+        keyIsAvailable = true
+        XCTAssertEqual(storage.string(forKey: "entry"), "saved value")
+        storage.register(defaults: ["entry": "default", "new": "new default"])
+        XCTAssertEqual(storage.string(forKey: "entry"), "saved value")
+        let registered: String? = storage.value(forKey: "new")
+        XCTAssertEqual(registered, "new default")
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testUserDefaultsStorageInstanceCanBeReleased() async throws {
+        let suite = "SecurePropertyStorage.storage-lifetime.\(UUID().uuidString)"
+        weak var observer: UserDefaultsStorage?
+        do {
+            let storage = try XCTUnwrap(UserDefaultsStorage(suiteName: suite,
+                                                           symmetricKey: SymmetricKey(size: .bits256)))
+            observer = storage
+            XCTAssertNotNil(observer)
+        }
+        XCTAssertNil(observer)
+    }
+
 }

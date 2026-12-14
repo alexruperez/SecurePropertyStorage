@@ -185,5 +185,47 @@ final class KeychainPostQuantumTests: XCTestCase {
         let stillThere: Data? = try delegate.data(forKey: "test.pq.default.mldsa")
         XCTAssertEqual(stillThere, corrupted, "a corrupted key must not be silently replaced")
     }
+
+    func testSymmetricKeyIsPersistedAcrossConcurrentLoads() async throws {
+        let account = "test.symmetric.\(UUID().uuidString)"
+        defer { try? KeychainStorageDelegate().remove(forKey: account) }
+        let keys = try await withThrowingTaskGroup(of: SymmetricKey.self, returning: [SymmetricKey].self) { group in
+            for _ in 0 ..< 8 {
+                group.addTask { try SymmetricKey.loadOrGenerate(key: account) }
+            }
+            var keys: [SymmetricKey] = []
+            for try await key in group { keys.append(key) }
+            return keys
+        }
+        let saved = try SymmetricKey.loadOrGenerate(key: account)
+        XCTAssertEqual(saved.bitCount, 256)
+        XCTAssertEqual(keys.count, 8)
+        XCTAssertTrue(keys.allSatisfy { $0 == saved })
+    }
+
+    func testRegularKeychainValueCanBeUpdatedAndReadByAnotherInstance() async {
+        let key = "test.regular.\(UUID().uuidString)"
+        let writer = makeStorage()
+        defer { writer.remove(forKey: key) }
+        writer.set("initial", forKey: key)
+        XCTAssertEqual(writer.string(forKey: key), "initial")
+        writer.set("updated", forKey: key)
+        XCTAssertEqual(makeStorage().string(forKey: key), "updated")
+    }
+
+
+    func testInvalidStoredSymmetricKeyIsPreservedAndReported() async throws {
+        let account = "test.invalid-symmetric.\(UUID().uuidString)"
+        let delegate = KeychainStorageDelegate()
+        let invalid = Data(repeating: 0, count: 31)
+        defer { try? delegate.remove(forKey: account) }
+        try delegate.store(invalid, key: account)
+        XCTAssertThrowsError(try SymmetricKey.loadOrGenerate(key: account)) { error in
+            XCTAssertTrue(error is KeychainError)
+        }
+        let stored: Data? = try delegate.read(key: account)
+        XCTAssertEqual(stored, invalid)
+    }
+
 }
 // swiftlint:enable line_length
