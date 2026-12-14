@@ -227,5 +227,15 @@ final class KeychainPostQuantumTests: XCTestCase {
         XCTAssertEqual(stored, invalid)
     }
 
+
+    func testStandardUserDefaultWrapperSharesThePersistedKey() async {
+        let key = "test.defaults.\(UUID().uuidString)"
+        let writer = UserDefault<String>(key)
+        defer { writer.wrappedValue = nil }
+        writer.wrappedValue = "saved"
+        let restored: String? = UserDefaultsStorage.withKeychainKey().value(forKey: key)
+        XCTAssertEqual(restored, "saved")
+    }
+
 }
 // swiftlint:enable line_length
