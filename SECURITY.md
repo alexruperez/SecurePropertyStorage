@@ -4,7 +4,7 @@
 
 The following table lists the versions of SecurePropertyStorage that are currently supported with security updates.
 
-Use the latest stable release, currently **1.0.0**, for new integrations. Post-quantum key storage was introduced in 1.0.0; earlier versions cannot restore these key types.
+Use the latest stable release for new integrations. Post-quantum key storage was introduced in 1.0.0; earlier versions cannot restore these key types.
 
 | Version | Supported          |
 | ------- | ------------------ |

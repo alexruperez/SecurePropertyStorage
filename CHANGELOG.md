@@ -18,6 +18,8 @@
 
 Thank you to [@gliadev](https://github.com/gliadev) for the private audit, responsible disclosure, fixes and regression tests.
 
+[Commits](https://github.com/alexruperez/SecurePropertyStorage/compare/1.0.0...1.1.0)
+
 ## 1.0.0
 
 #### Features
