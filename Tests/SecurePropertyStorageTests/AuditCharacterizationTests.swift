@@ -1,0 +1,114 @@
+// swiftformat:disable redundantAsync
+// Test methods are `async` on purpose: it makes XCTest run them on `StorageActor` instead of the main thread.
+
+import CryptoKit
+@testable import Singleton
+@testable import Storage
+@testable import UserDefault
+import XCTest
+
+@StorageActor
+private final class FailingWriteDelegate: StorageDelegate {
+    struct WriteError: Error {}
+
+    func data<D: StorageData>(forKey key: StoreKey) -> D? { nil }
+
+    func set(_ data: (some StorageData)?, forKey key: StoreKey) throws { throw WriteError() }
+
+    func remove(forKey key: StoreKey) {}
+}
+
+@StorageActor
+final class AuditCharacterizationTests: XCTestCase {
+    private func makeStorage(delegate: StorageDelegate = SingletonStorageDelegate(),
+                             symmetricKey: SymmetricKey = SymmetricKey(size: .bits256),
+                             authenticationTag: Data? = nil) -> DelegatedStorage {
+        DelegatedStorage(delegate, symmetricKey: symmetricKey, authenticationTag: authenticationTag)
+    }
+
+
+    /// Regression (H4, fixed): without a symmetric key, reading an existing value and writing a new one report
+    /// `StorageError.missingSymmetricKey`, and the stored value is kept. Before the fix, the write deleted it and
+    /// nothing was reported. Extends `StorageTests.testStorageWithoutSymmetricKeyStoresNothing`.
+    func testStorageWithoutSymmetricKeyKeepsTheExistingValueAndReportsErrors() async {
+        let backingStore = SingletonStorageDelegate()
+        let keyed = makeStorage(delegate: backingStore)
+        keyed.set("previous value", forKey: "key")
+        let hashedKey = keyed.hash("key")
+        let before: Data? = backingStore.data(forKey: hashedKey)
+        XCTAssertNotNil(before)
+        let keyless = DelegatedStorage(backingStore)
+        var reportedErrors = [Error]()
+        keyless.errorClosure = { reportedErrors.append($0) }
+        XCTAssertNil(keyless.string(forKey: "missing"))
+        XCTAssertTrue(reportedErrors.isEmpty, "Nothing is stored under this key, so there is nothing to report.")
+        XCTAssertNil(keyless.string(forKey: "key"))
+        keyless.set("new value", forKey: "key")
+        let after: Data? = backingStore.data(forKey: hashedKey)
+        // H4: the previous value is kept, and both the read and the write were reported.
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(reportedErrors.compactMap { $0 as? StorageError }, [.missingSymmetricKey, .missingSymmetricKey])
+        keyless.set(nil as String?, forKey: "key")
+        let removed: Data? = backingStore.data(forKey: hashedKey)
+        XCTAssertNil(removed, "Removing a value does not need a symmetric key.")
+    }
+
+    // MARK: H5 - Swallowed write errors
+
+    /// Regression (H5, fixed): the primitive setters report delegate errors through `errorClosure`, like the
+    /// generic setter used by the property wrappers. Before the fix, they used `try?` and reported nothing.
+    func testPrimitiveSettersReportDelegateErrors() async {
+        let storage = makeStorage(delegate: FailingWriteDelegate())
+        var reportedErrors = [Error]()
+        storage.errorClosure = { reportedErrors.append($0) }
+        storage.set(1, forKey: "int")
+        storage.set(Float(1), forKey: "float")
+        storage.set(Double(1), forKey: "double")
+        storage.set(true, forKey: "bool")
+        storage.set(URL(string: "https://example.com"), forKey: "url")
+        storage.set("text", forKey: "string")
+        // H5: each of the six failed writes is reported.
+        XCTAssertEqual(reportedErrors.count, 6)
+        XCTAssertTrue(reportedErrors.allSatisfy { $0 is FailingWriteDelegate.WriteError })
+        let generic: String? = "text"
+        storage.set(generic, forKey: "generic")
+        XCTAssertEqual(reportedErrors.count, 7)
+    }
+
+    /// Regression (H5, fixed): `UserDefaultsStorage` exposes `errorClosure`. Before the fix, its errors could not be
+    /// observed at all.
+    func testUserDefaultsStorageReportsErrorsThroughErrorClosure() async throws {
+        let suite = "SecurePropertyStorage.AuditCharacterizationTests.\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let writer = try XCTUnwrap(UserDefaultsStorage(suiteName: suite, symmetricKey: SymmetricKey(size: .bits256)))
+        writer.set("value", forKey: "key")
+        let reader = try XCTUnwrap(UserDefaultsStorage(suiteName: suite, symmetricKey: SymmetricKey(size: .bits256)))
+        var reportedErrors = [Error]()
+        reader.errorClosure = { reportedErrors.append($0) }
+        // H5: reading a value sealed with another key is reported.
+        XCTAssertNil(reader.string(forKey: "key"))
+        XCTAssertEqual(reportedErrors.count, 1)
+    }
+
+
+    /// Guard: every write uses a fresh random nonce and the stored value keeps the `nonce | ciphertext | tag` layout.
+    func testEveryWriteUsesAFreshNonceAndTheCombinedLayout() async throws {
+        let backingStore = SingletonStorageDelegate()
+        let symmetricKey = SymmetricKey(size: .bits256)
+        let storage = makeStorage(delegate: backingStore, symmetricKey: symmetricKey)
+        let hashedKey = storage.hash("key")
+        let plaintext = "same value"
+        var nonces = Set<Data>()
+        for _ in 0 ..< 256 {
+            storage.set(plaintext, forKey: "key")
+            let sealed: Data = try XCTUnwrap(backingStore.data(forKey: hashedKey))
+            XCTAssertEqual(sealed.count, 12 + plaintext.utf8.count + 16)
+            // Opening the stored bytes as `nonce | ciphertext | tag` with the storage key only succeeds if that is
+            // the actual layout, so the first 12 bytes are the nonce used for this write.
+            let opened = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: symmetricKey)
+            XCTAssertEqual(opened, Data(plaintext.utf8))
+            nonces.insert(Data(sealed.prefix(12)))
+        }
+        XCTAssertEqual(nonces.count, 256)
+    }
+}

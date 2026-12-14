@@ -11,8 +11,14 @@ open class UserDefaultsStorage: Storage {
     /// `UserDefaultsStorage` shared instance.
     open class var standard: UserDefaultsStorage { shared }
     private static let shared = UserDefaultsStorage()
-    private var storage: Storage!
+    private var storage: DelegatedStorage!
     private let userDefaults: UserDefaults
+
+    /// Error closure to handle encryption and decoding errors of the stored values.
+    open var errorClosure: StorageErrorClosure? {
+        get { storage.errorClosure }
+        set { storage.errorClosure = newValue }
+    }
 
     /**
      Create a `UserDefaultsStorage`.

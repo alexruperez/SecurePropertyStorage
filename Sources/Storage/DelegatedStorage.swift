@@ -4,6 +4,12 @@ import Foundation
 /// Error closure to handle `StorageDelegate` errors.
 public typealias StorageErrorClosure = (Error) -> Void
 
+/// Errors reported by `DelegatedStorage`.
+public enum StorageError: Error, Equatable {
+    /// The storage has no symmetric key, so values can't be sealed or opened.
+    case missingSymmetricKey
+}
+
 /// Storage that hashes entry names with SHA-512 and encrypts and authenticates serialized values with AES-GCM.
 ///
 /// Encryption uses the supplied symmetric key. The delegate receives hashed names and sealed representations;
@@ -14,16 +20,17 @@ open class DelegatedStorage: Storage {
     public let delegate: StorageDelegate?
     private let symmetricKey: SymmetricKey?
     private let authenticationTag: Data?
-    /// Error closure to handle `StorageDelegate` errors.
+    /// Error closure to handle encryption, decoding and `StorageDelegate` errors.
     open var errorClosure: StorageErrorClosure?
 
     /**
      Create a `DelegatedStorage`.
 
      - Parameter delegate: `StorageDelegate` that stores `StorageData`.
-     - Parameter symmetricKey: A cryptographic key used to seal the message.
+     - Parameter symmetricKey: A cryptographic key used to seal the message. Without it, values can't be stored or
+       read: those operations report `StorageError.missingSymmetricKey` and leave stored values untouched.
      - Parameter authenticationTag: Custom additional `Data` to be authenticated.
-     - Parameter errorClosure: Closure to handle `StorageDelegate` errors.
+     - Parameter errorClosure: Closure to handle encryption, decoding and `StorageDelegate` errors.
      */
     public init(_ delegate: StorageDelegate? = nil,
                 symmetricKey: SymmetricKey? = nil,
@@ -153,9 +160,11 @@ open class DelegatedStorage: Storage {
 
     open func data<D: StorageData>(forKey key: StoreKey) -> D? {
         do {
-            guard let data: Data = try delegate?.data(forKey: hash(key)),
-                  let symmetricKey else {
+            guard let data: Data = try delegate?.data(forKey: hash(key)) else {
                 return nil
+            }
+            guard let symmetricKey else {
+                throw StorageError.missingSymmetricKey
             }
             let sealedBox = try AES.GCM.SealedBox(combined: data)
             if let authenticationTag {
@@ -172,27 +181,27 @@ open class DelegatedStorage: Storage {
     }
 
     open func set(_ value: Int, forKey key: StoreKey) {
-        try? set(value.data, forKey: key)
+        reportErrors { try set(value.data, forKey: key) }
     }
 
     open func set(_ value: Float, forKey key: StoreKey) {
-        try? set(value.data, forKey: key)
+        reportErrors { try set(value.data, forKey: key) }
     }
 
     open func set(_ value: Double, forKey key: StoreKey) {
-        try? set(value.data, forKey: key)
+        reportErrors { try set(value.data, forKey: key) }
     }
 
     open func set(_ value: Bool, forKey key: StoreKey) {
-        try? set(value.data, forKey: key)
+        reportErrors { try set(value.data, forKey: key) }
     }
 
     open func set(_ url: URL?, forKey key: StoreKey) {
-        try? set(url?.dataRepresentation, forKey: key)
+        reportErrors { try set(url?.dataRepresentation, forKey: key) }
     }
 
     open func set(_ string: String, forKey key: StoreKey) {
-        try? set(string.data, forKey: key)
+        reportErrors { try set(string.data, forKey: key) }
     }
 
     open func set(_ value: (some Any)?, forKey key: StoreKey) {
@@ -241,10 +250,12 @@ open class DelegatedStorage: Storage {
     }
 
     open func set(_ data: (some StorageData)?, forKey key: StoreKey) throws {
-        guard let bytes = data,
-              let symmetricKey else {
+        guard let bytes = data else {
             remove(forKey: key)
             return
+        }
+        guard let symmetricKey else {
+            throw StorageError.missingSymmetricKey
         }
         if let authenticationTag {
             let sealedBox = try AES.GCM.seal(bytes.data,
@@ -269,5 +280,14 @@ open class DelegatedStorage: Storage {
     /// Hash `StoreKey` using SHA-512.
     public func hash(_ key: StoreKey) -> String {
         SHA512.hash(string: key)
+    }
+
+    /// Run a throwing storage operation and report its error through `errorClosure`.
+    private func reportErrors(_ operation: () throws -> Void) {
+        do {
+            try operation()
+        } catch {
+            errorClosure?(error)
+        }
     }
 }
