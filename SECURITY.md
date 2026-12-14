@@ -6,14 +6,10 @@ The following table lists the versions of SecurePropertyStorage that are current
 
 Use the latest stable release for new integrations. Post-quantum key storage was introduced in 1.0.0; earlier versions cannot restore these key types.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| 0.7.x   | :white_check_mark: |
-| 0.6.x   | :white_check_mark: |
-| 0.5.x   | :white_check_mark: |
-| 0.4.x   | :white_check_mark: |
-| < 0.4.0 | :x:                |
+| Version | Security updates |
+| ------- | ---------------- |
+| 1.1.x | Supported |
+| Earlier versions | Upgrade to the latest stable release |
 
 ## Reporting a Vulnerability
 
@@ -27,12 +23,12 @@ Thank you for helping us keep SecurePropertyStorage secure!
 ## Storage protection and key management
 
 - The default `@UserDefault`, `@Keychain` and `@Singleton` storages hash entry names (`StoreKey`) with SHA-512 and encrypt and authenticate serialized values with AES-GCM. A `StoreKey` is an entry identifier, not a cryptographic key. Hashing names does not make predictable identifiers secret.
-- `SymmetricKey.loadOrGenerate()` loads the persisted key or creates and persists a new 256-bit key. This throwing API retains existing valid AES keys and reports invalid key data. `UserDefaultsStorage.standard`, `UserDefaultsStorage.withKeychainKey()` and the default `KeychainStorage` initializer retry after Keychain failure and report read and write errors through `errorClosure`, when configured. An ordinary write through these built-in paths leaves an existing entry in place when it cannot be authenticated.
+- `SymmetricKey.loadOrGenerate()` loads the persisted key or creates and persists a new 256-bit key. This throwing API retains existing valid AES keys and reports invalid key data. `UserDefaultsStorage.standard`, `UserDefaultsStorage.withKeychainKey()` and the default `KeychainStorage` initializer retry after Keychain failure and report read and write errors through `errorClosure`, when configured. An ordinary write through these built-in paths leaves an existing entry in place when it cannot be authenticated. Authentication failure during replacement reports `StorageError.existingEntryCannotBeAuthenticated`. Consult the [recovery instructions](README.md#recovering-unreadable-entries) before resetting a value.
 - The deprecated `SymmetricKey.generate()` and `UserDefaultsStorage(authenticationTag:)` convenience initializer can still use an unpersisted key after a Keychain failure. Use the throwing key API, `UserDefaultsStorage.withKeychainKey()`, or an explicitly managed key. A temporary key cannot decrypt values encrypted with a different key, and values sealed with it may become unreadable once it is lost.
 - AES-GCM authenticates the sealed bytes and configured additional data. The default format does not bind entries to their names. The opt-in `.bound` format authenticates each entry name and rejects the legacy format. `.migrateLegacy` retains legacy reads while the app explicitly migrates entries and must be discontinued when strict name binding is required. Neither format detects replay of a previous value stored under the same name. The sealed size also reflects plaintext length. Applications requiring freshness or trusted entry identity must enforce those properties outside the backing store.
 - `KeychainStorage` item attributes and the symmetric encryption key are configured separately. Changing a storage item's accessibility, access group or synchronization does not reconfigure its encryption key. Applications needing custom key management should supply and retain their own symmetric key.
 - `@Singleton` holds encrypted values in memory; they do not survive process termination. `@Inject` holds dependency instances in memory without serializing or encrypting them.
-- Low-level delegates expose backing data directly and do not add `DelegatedStorage` encryption or name hashing. The deprecated low-level UserDefaults overloads still access backing bytes directly. Use `readEncryptedData` and `setEncryptedData` for sensitive data, or the explicitly named raw methods for unencrypted backing data.
+- Low-level delegates expose backing data directly and do not add `DelegatedStorage` encryption or name hashing. The deprecated low-level UserDefaults overloads still access backing bytes directly, including when called through generic `Storage` code. Deprecation warnings apply to the concrete `UserDefaultsStorage` API. Use `readEncryptedData` and `setEncryptedData` for sensitive data, or the explicitly named raw methods for unencrypted backing data.
 - `object(forKey:)` uses `NSKeyedUnarchiver` with `requiresSecureCoding = false`. An archived class conforming to `NSSecureCoding` does not change that decoding policy. Use `secureObject(ofClasses:forKey:)` for archived object graphs with a known allowlist, or use the `Codable` wrappers for explicitly typed models.
 
 ## Post-quantum key storage: scope and limitations

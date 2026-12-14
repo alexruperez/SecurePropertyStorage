@@ -32,7 +32,7 @@ An optional wrapper writes a non-nil initial value only when the entry is missin
 var yourProperty: YourType? = yourDefaultValueIfNeeded
 ```
 
-[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. Use `setEncryptedData(_:forKey:)` and `readEncryptedData(forKey:)` for sensitive byte buffers. `setRawData(_:forKey:)` and `readRawData(forKey:)` explicitly access the backing store. The old low-level overloads still access the backing bytes directly and are deprecated. Use `UserDefaultsStorage.withKeychainKey()` for new explicit instances with the same retry behavior as `standard`, or supply your own symmetric key and suite.
+[`UserDefaultsStorage`](Sources/UserDefault/UserDefaultsStorage.swift) is also available. It implements `Storage` using [`UserDefaults`](https://developer.apple.com/documentation/foundation/userdefaults) as its backing store and `DelegatedStorage` for encrypted property values, with a configurable suite name. Use `setEncryptedData(_:forKey:)` and `readEncryptedData(forKey:)` for sensitive byte buffers. `setRawData(_:forKey:)` and `readRawData(forKey:)` explicitly access the backing store. The old low-level overloads still access the backing bytes directly and are deprecated on `UserDefaultsStorage`. The same operations through a generic `Storage` value still access backing bytes without a deprecation warning. Use `UserDefaultsStorage.withKeychainKey()` for new explicit instances with the same retry behavior as `standard`, or supply your own symmetric key and suite.
 
 ### @Keychain
 
@@ -311,11 +311,17 @@ var yourDependency: YourProtocol?
 ```
 </details>
 
+## Recovering unreadable entries
+
+Storage that loads its key on demand, such as `UserDefaultsStorage.standard` and the default `KeychainStorage` initializer, refuses to replace an existing value it cannot authenticate. Set `errorClosure` on that storage to detect errors from property wrappers. A replacement that fails authentication reports `StorageError.existingEntryCannotBeAuthenticated`. This can mean a missing or different original key, different authentication data, or damage to the stored bytes. The error by itself does not identify the cause. The throwing `readEncryptedData(forKey:)` API distinguishes a missing `Data` entry from a failed read.
+
+First check the Keychain access, original key, and configured `authenticationTag`. After restoring the original key or settings, reopen the storage before checking the value. Relaunch the process if you use `.standard`, which can keep a previously loaded key in memory. Back up the recovered value before making further changes. If you have confirmed it cannot be recovered and deliberately want to discard it, assign `nil` to an optional property wrapper or use the encrypted store's explicit removal API. Then write the replacement. For bytes in `UserDefaultsStorage`, use `try setEncryptedData(nil, forKey:)` before writing the new bytes. A reset discards the old value and should never run automatically on an authentication error.
+
 ## Authenticate entry names (opt-in)
 
 By default, storage still reads and writes the legacy AES-GCM format. Opt in with `entryAuthentication: .bound` when you need each entry authenticated under its own name. This format derives a separate encryption key from the configured symmetric key. Use the same key and stable `authenticationTag` across instances. If independent stores share a symmetric key and may reuse entry names, give each store a distinct stable `authenticationTag`.
 
-For an existing store, stop other writers and preserve a backup before migrating. Earlier versions and raw backing-store writers cannot enforce the compatibility checks in 1.1.0. Reopen the same store using `.migrateLegacy`, the original key, and the original `authenticationTag`. Call `try migrateEntry(forKey:)` for each entry managed by the app. Already migrated or absent entries are safe to retry. Check failures before enabling `.bound`. Migration mode can still read legacy entries, so use `.bound` after migration to require name binding. Versions earlier than 1.1.0 cannot read entries written in the new format. Neither mode provides freshness or rollback protection.
+For an existing store, stop other writers and preserve a backup before migrating. Earlier versions and raw backing-store writers cannot enforce the compatibility checks in 1.1.0. Reopen the same store using `.migrateLegacy`, the original key, and the original `authenticationTag`. Call `try migrateEntry(forKey:)` for each entry managed by the app. Already migrated or absent entries are safe to retry. After every known key has been checked and none of the calls throws, record completion in trusted app state separate from the store being migrated. Open the store with `.bound` on subsequent launches. Migration mode continues to accept legacy entries until you make that switch. Versions earlier than 1.1.0 cannot read entries written in the new format. Neither mode provides freshness or rollback protection.
 
 Use the entry-authentication initializer on `DelegatedStorage` or `KeychainStorage`, or `UserDefaultsStorage.withKeychainKey(entryAuthentication:)`. The standard storages and existing initializers keep the earlier format unless you opt in through an explicit instance.
 
