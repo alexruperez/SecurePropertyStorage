@@ -1,86 +1,116 @@
 // swiftformat:disable redundantAsync
 // Test methods are `async` on purpose: it makes XCTest run them on `StorageActor` instead of the main thread.
 
+import CryptoKit
+import Keychain
 @testable import Storage
 @testable import UserDefault
 import XCTest
+
+@StorageActor private let userDefaultsWrapperDomain = "SecurePropertyStorage.wrappers.\(UUID().uuidString)"
+@StorageActor private let userDefaultsWrapperStorage = UserDefaultsStorage(suiteName: userDefaultsWrapperDomain,
+                                                                         symmetricKey: SymmetricKey(size: .bits256),
+                                                                         authenticationTag: Data())!
 
 enum UserDefaultsCodable: String, Codable {
     case test
     case alternative
 }
 
-@StorageActor let userDefaultsTagStorage = UserDefaultsStorage(authenticationTag: Data())
+@StorageActor private let userDefaultsTestDomain = "SecurePropertyStorage.tests.\(UUID().uuidString)"
+@StorageActor let userDefaultsTagStorage = UserDefaultsStorage(suiteName: userDefaultsTestDomain,
+                                                            symmetricKey: SymmetricKey(size: .bits256),
+                                                            authenticationTag: Data())!
 
 @StorageActor
-final class UserDefaultTests: XCTestCase {
-    @Store(userDefaultsTagStorage, "userDefaultsTagStore")
+private struct UserDefaultsWrapperValues {
+    @Store(userDefaultsWrapperStorage, "userDefaultsTagStore")
     var userDefaultsTagStore: String?
     @Store(UserDefaultsStorage.standard, "userDefaultsStore")
     var userDefaultsStore: String?
     @UserDefault("userDefaults")
     var userDefaults: String?
-    @Store(userDefaultsTagStorage, "userDefaultsTagDefault")
+    @Store(userDefaultsWrapperStorage, "userDefaultsTagDefault")
     var userDefaultsTagDefault = "tagDefault"
     @UserDefault("userDefaultsDefault")
     var userDefaultsDefault = "default"
-    @CodableStore(userDefaultsTagStorage, "userDefaultsTagCodable")
+    @CodableStore(userDefaultsWrapperStorage, "userDefaultsTagCodable")
     var userDefaultsTagCodable = UserDefaultsCodable.test
     @CodableUserDefault("userDefaultsCodable")
     var userDefaultsCodable = UserDefaultsCodable.test
-    @UnwrappedStore(userDefaultsTagStorage, "unwrappedUserDefaultsTagDefault")
+    @UnwrappedStore(userDefaultsWrapperStorage, "unwrappedUserDefaultsTagDefault")
     var unwrappedUserDefaultsTagDefault = "tagDefault"
     @UnwrappedUserDefault("unwrappedUserDefaultsDefault")
     var unwrappedUserDefaultsDefault = "default"
-    @UnwrappedCodableStore(userDefaultsTagStorage, "unwrappedUserDefaultsTagCodable")
+    @UnwrappedCodableStore(userDefaultsWrapperStorage, "unwrappedUserDefaultsTagCodable")
     var unwrappedUserDefaultsTagCodable = UserDefaultsCodable.test
     @UnwrappedCodableUserDefault("unwrappedUserDefaultsCodable")
     var unwrappedUserDefaultsCodable = UserDefaultsCodable.test
+}
 
-    func testUserDefault() async {
-        userDefaultsStore = nil
-        XCTAssertNil(userDefaultsStore)
+@StorageActor
+final class UserDefaultTests: XCTestCase {
+    override func tearDown() async throws {
+        UserDefaults().removePersistentDomain(forName: userDefaultsTestDomain)
+    }
+
+    func testUserDefault() async throws {
+        do {
+            _ = try SymmetricKey.loadOrGenerate()
+        } catch {
+            throw XCTSkip("Standard UserDefaults wrappers require access to the data protection Keychain.")
+        }
+        defer {
+            UserDefaults().removePersistentDomain(forName: userDefaultsWrapperDomain)
+            for key in ["userDefaultsStore", "userDefaults", "userDefaultsDefault", "userDefaultsCodable",
+                        "unwrappedUserDefaultsDefault", "unwrappedUserDefaultsCodable"] {
+                UserDefaultsStorage.standard.set(nil as String?, forKey: key)
+            }
+        }
+        let fixture = UserDefaultsWrapperValues()
+        fixture.userDefaultsStore = nil
+        XCTAssertNil(fixture.userDefaultsStore)
         let test = "testUserDefault"
-        userDefaults = test
-        userDefaultsTagStore = test
-        XCTAssertEqual(userDefaults, test)
-        XCTAssertEqual(userDefaults, userDefaultsTagStore)
+        fixture.userDefaults = test
+        fixture.userDefaultsTagStore = test
+        XCTAssertEqual(fixture.userDefaults, test)
+        XCTAssertEqual(fixture.userDefaults, fixture.userDefaultsTagStore)
         let testRegister = "testRegister"
         UserDefaultsStorage.standard.register(defaults: ["userDefaults": testRegister,
                                                          "userDefaultsStore": testRegister])
-        XCTAssertNotEqual(userDefaults, testRegister)
-        XCTAssertEqual(userDefaultsStore, testRegister)
-        XCTAssertEqual(userDefaults, userDefaultsTagStore)
-        userDefaultsStore = test
-        XCTAssertEqual(userDefaults, userDefaultsStore)
-        XCTAssertEqual(userDefaults, userDefaultsTagStore)
-        userDefaults = nil
-        XCTAssertNil(userDefaults)
-        XCTAssertNotEqual(userDefaults, userDefaultsTagStore)
-        XCTAssertEqual(userDefaultsTagDefault, "tagDefault")
-        XCTAssertEqual(userDefaultsDefault, "default")
-        userDefaultsDefault = nil
-        XCTAssertNil(userDefaultsDefault)
-        XCTAssertEqual(userDefaultsTagCodable, .test)
-        XCTAssertEqual(userDefaultsCodable, .test)
-        userDefaultsCodable = nil
-        XCTAssertNil(userDefaultsCodable)
-        XCTAssertEqual(unwrappedUserDefaultsTagDefault, "tagDefault")
-        XCTAssertEqual(unwrappedUserDefaultsDefault, "default")
-        XCTAssertEqual(unwrappedUserDefaultsTagCodable, .test)
-        XCTAssertEqual(unwrappedUserDefaultsCodable, .test)
-        unwrappedUserDefaultsTagDefault = "tagDefaultAlternative"
-        unwrappedUserDefaultsDefault = "defaultAlternative"
-        unwrappedUserDefaultsTagCodable = .alternative
-        unwrappedUserDefaultsCodable = .alternative
-        XCTAssertEqual(unwrappedUserDefaultsTagDefault, "tagDefaultAlternative")
-        XCTAssertEqual(unwrappedUserDefaultsDefault, "defaultAlternative")
-        XCTAssertEqual(unwrappedUserDefaultsTagCodable, .alternative)
-        XCTAssertEqual(unwrappedUserDefaultsCodable, .alternative)
+        XCTAssertNotEqual(fixture.userDefaults, testRegister)
+        XCTAssertEqual(fixture.userDefaultsStore, testRegister)
+        XCTAssertEqual(fixture.userDefaults, fixture.userDefaultsTagStore)
+        fixture.userDefaultsStore = test
+        XCTAssertEqual(fixture.userDefaults, fixture.userDefaultsStore)
+        XCTAssertEqual(fixture.userDefaults, fixture.userDefaultsTagStore)
+        fixture.userDefaults = nil
+        XCTAssertNil(fixture.userDefaults)
+        XCTAssertNotEqual(fixture.userDefaults, fixture.userDefaultsTagStore)
+        XCTAssertEqual(fixture.userDefaultsTagDefault, "tagDefault")
+        XCTAssertEqual(fixture.userDefaultsDefault, "default")
+        fixture.userDefaultsDefault = nil
+        XCTAssertNil(fixture.userDefaultsDefault)
+        XCTAssertEqual(fixture.userDefaultsTagCodable, .test)
+        XCTAssertEqual(fixture.userDefaultsCodable, .test)
+        fixture.userDefaultsCodable = nil
+        XCTAssertNil(fixture.userDefaultsCodable)
+        XCTAssertEqual(fixture.unwrappedUserDefaultsTagDefault, "tagDefault")
+        XCTAssertEqual(fixture.unwrappedUserDefaultsDefault, "default")
+        XCTAssertEqual(fixture.unwrappedUserDefaultsTagCodable, .test)
+        XCTAssertEqual(fixture.unwrappedUserDefaultsCodable, .test)
+        fixture.unwrappedUserDefaultsTagDefault = "tagDefaultAlternative"
+        fixture.unwrappedUserDefaultsDefault = "defaultAlternative"
+        fixture.unwrappedUserDefaultsTagCodable = .alternative
+        fixture.unwrappedUserDefaultsCodable = .alternative
+        XCTAssertEqual(fixture.unwrappedUserDefaultsTagDefault, "tagDefaultAlternative")
+        XCTAssertEqual(fixture.unwrappedUserDefaultsDefault, "defaultAlternative")
+        XCTAssertEqual(fixture.unwrappedUserDefaultsTagCodable, .alternative)
+        XCTAssertEqual(fixture.unwrappedUserDefaultsCodable, .alternative)
     }
 
     func testUserDefaultArray() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testArray"
         let value = [1]
         userDefaults.set(value, forKey: key)
@@ -88,7 +118,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultSet() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testSet"
         let value = 1
         var set = Set<Int>()
@@ -98,7 +128,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultDictionary() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testDictionary"
         let value = [key: 1]
         userDefaults.set(value, forKey: key)
@@ -106,7 +136,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultStringArray() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testStringArray"
         let value = [key]
         userDefaults.set(value, forKey: key)
@@ -114,7 +144,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultInteger() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testInteger"
         let value = 1
         userDefaults.set(value, forKey: key)
@@ -122,7 +152,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultFloat() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testFloat"
         let value: Float = 1
         userDefaults.set(value, forKey: key)
@@ -130,7 +160,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultDouble() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testDouble"
         let value: Double = 1
         userDefaults.set(value, forKey: key)
@@ -138,7 +168,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultBool() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testBool"
         let value = true
         userDefaults.set(value, forKey: key)
@@ -146,7 +176,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultString() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testURL"
         let value = "testString"
         XCTAssertNotNil(value)
@@ -155,7 +185,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultURL() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testURL"
         let value = URL(string: "https://github.com/alexruperez")
         XCTAssertNotNil(value)
@@ -164,7 +194,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultArrayNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testArray"
         let value: [Any]? = nil
         XCTAssertNil(value)
@@ -173,7 +203,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultDictionaryNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testDictionary"
         let value: [String: Any]? = nil
         XCTAssertNil(value)
@@ -182,7 +212,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultStringArrayNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testStringArray"
         let value: [String]? = nil
         XCTAssertNil(value)
@@ -191,7 +221,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultIntegerNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testInteger"
         let value: Int? = nil
         XCTAssertNil(value)
@@ -200,7 +230,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultFloatNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testFloat"
         let value: Float? = nil
         XCTAssertNil(value)
@@ -209,7 +239,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultDoubleNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testDouble"
         let value: Double? = nil
         XCTAssertNil(value)
@@ -218,7 +248,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultBoolNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testBool"
         let value: Bool? = nil
         XCTAssertNil(value)
@@ -227,7 +257,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultStringNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testString"
         let value: String? = nil
         XCTAssertNil(value)
@@ -236,7 +266,7 @@ final class UserDefaultTests: XCTestCase {
     }
 
     func testUserDefaultURLNil() async {
-        let userDefaults = UserDefaultsStorage.standard
+        let userDefaults = userDefaultsTagStorage
         let key = "testURL"
         let value: URL? = nil
         XCTAssertNil(value)

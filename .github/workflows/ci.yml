@@ -123,8 +123,8 @@ jobs:
       - name: Fail if the Keychain tests did not run
         run: |
           # A skipped test is not a pass: the Keychain must be available in the host app.
-          grep -E "Executed 12 tests, with 0 failures" "$RUNNER_TEMP/keychain-tests.log" \
-            || { echo "::error::Expected 12 hosted Keychain tests to execute without skips or failures"; exit 1; }
+          grep -E "Executed 18 tests, with 0 failures" "$RUNNER_TEMP/keychain-tests.log" \
+            || { echo "::error::Expected 18 hosted Keychain tests to execute without skips or failures"; exit 1; }
           if grep -E "Test Case .*testKeychainIsAvailable.* skipped" "$RUNNER_TEMP/keychain-tests.log"; then
             echo "::error::Keychain tests were skipped"; exit 1
           fi

@@ -38,8 +38,18 @@ open class KeychainStorage: DelegatedStorage {
                             authenticationTag: Data? = nil,
                             errorClosure: StorageErrorClosure? = nil) {
         self.init(delegate,
-                  symmetricKey: SymmetricKey.generate(),
+                  symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
                   authenticationTag: authenticationTag,
+                  errorClosure: errorClosure)
+    }
+
+    /// Create Keychain storage with an explicit name-binding or migration policy.
+    public convenience init(_ delegate: StorageDelegate = KeychainStorageDelegate(),
+                            entryAuthentication: EntryAuthentication,
+                            authenticationTag: Data? = nil,
+                            errorClosure: StorageErrorClosure? = nil) {
+        self.init(delegate, symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
+                  entryAuthentication: entryAuthentication, authenticationTag: authenticationTag,
                   errorClosure: errorClosure)
     }
 }
@@ -85,14 +95,25 @@ open class KeychainStorageDelegate: StorageDelegate {
      - Throws: `KeychainError.error`.
      */
     open func set(_ data: (some StorageData)?, forKey key: StoreKey) throws {
-        try? remove(forKey: key)
-        if let data {
+        guard let data else {
+            try remove(forKey: key)
+            return
+        }
+        let query = itemQuery(key: key, accessGroup: accessGroup, synchronizable: synchronizable, secClass: secClass)
+        let attributes: [CFString: Any] = [kSecValueData: data.data, kSecAttrAccessible: accessible]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        switch status {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
             try store(data,
                       key: key,
                       accessible: accessible,
                       accessGroup: accessGroup,
                       synchronizable: synchronizable,
                       secClass: secClass)
+        default:
+            throw KeychainError.error("Unable to update item: \(status.message)")
         }
     }
 
@@ -194,6 +215,18 @@ open class KeychainStorageDelegate: StorageDelegate {
         }
     }
 
+    private func itemQuery(key: String,
+                           accessGroup: String?,
+                           synchronizable: Bool,
+                           secClass: CFString) -> [CFString: Any] {
+        var query: [CFString: Any] = [kSecClass: secClass,
+                                      kSecUseDataProtectionKeychain: true,
+                                      kSecAttrAccount: key]
+        if let accessGroup { query[kSecAttrAccessGroup] = accessGroup }
+        if synchronizable { query[kSecAttrSynchronizable] = kCFBooleanTrue }
+        return query
+    }
+
     /**
      Delete item for account from the keychain.
 
@@ -208,16 +241,7 @@ open class KeychainStorageDelegate: StorageDelegate {
                      accessGroup: String? = nil,
                      synchronizable: Bool = false,
                      secClass: CFString = kSecClassGenericPassword) throws {
-        var query = [kSecClass: secClass,
-                     kSecUseDataProtectionKeychain: true,
-                     kSecAttrAccount: key] as [CFString: Any]
-        if let accessGroup {
-            query[kSecAttrAccessGroup] = accessGroup
-        }
-        if synchronizable {
-            query[kSecAttrSynchronizable] = kCFBooleanTrue
-        }
-
+        let query = itemQuery(key: key, accessGroup: accessGroup, synchronizable: synchronizable, secClass: secClass)
         switch SecItemDelete(query as CFDictionary) {
         case errSecItemNotFound, errSecSuccess:
             break

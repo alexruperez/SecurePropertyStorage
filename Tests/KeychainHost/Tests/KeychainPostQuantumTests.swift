@@ -185,5 +185,84 @@ final class KeychainPostQuantumTests: XCTestCase {
         let stillThere: Data? = try delegate.data(forKey: "test.pq.default.mldsa")
         XCTAssertEqual(stillThere, corrupted, "a corrupted key must not be silently replaced")
     }
+
+    func testSymmetricKeyIsPersistedAcrossConcurrentLoads() async throws {
+        let account = "test.symmetric.\(UUID().uuidString)"
+        defer { try? KeychainStorageDelegate().remove(forKey: account) }
+        let keys = try await withThrowingTaskGroup(of: SymmetricKey.self, returning: [SymmetricKey].self) { group in
+            for _ in 0 ..< 8 {
+                group.addTask { try SymmetricKey.loadOrGenerate(key: account) }
+            }
+            var keys: [SymmetricKey] = []
+            for try await key in group { keys.append(key) }
+            return keys
+        }
+        let saved = try SymmetricKey.loadOrGenerate(key: account)
+        XCTAssertEqual(saved.bitCount, 256)
+        XCTAssertEqual(keys.count, 8)
+        XCTAssertTrue(keys.allSatisfy { $0 == saved })
+    }
+
+    func testRegularKeychainValueCanBeUpdatedAndReadByAnotherInstance() async {
+        let key = "test.regular.\(UUID().uuidString)"
+        let writer = makeStorage()
+        defer { writer.remove(forKey: key) }
+        writer.set("initial", forKey: key)
+        XCTAssertEqual(writer.string(forKey: key), "initial")
+        writer.set("updated", forKey: key)
+        XCTAssertEqual(makeStorage().string(forKey: key), "updated")
+    }
+
+
+    func testInvalidStoredSymmetricKeyIsPreservedAndReported() async throws {
+        let account = "test.invalid-symmetric.\(UUID().uuidString)"
+        let delegate = KeychainStorageDelegate()
+        let invalid = Data(repeating: 0, count: 31)
+        defer { try? delegate.remove(forKey: account) }
+        try delegate.store(invalid, key: account)
+        XCTAssertThrowsError(try SymmetricKey.loadOrGenerate(key: account)) { error in
+            XCTAssertTrue(error is KeychainError)
+        }
+        let stored: Data? = try delegate.read(key: account)
+        XCTAssertEqual(stored, invalid)
+    }
+
+
+    func testStandardUserDefaultWrapperSharesThePersistedKey() async {
+        let key = "test.defaults.\(UUID().uuidString)"
+        let writer = UserDefault<String>(key)
+        defer { writer.wrappedValue = nil }
+        writer.wrappedValue = "saved"
+        let restored: String? = UserDefaultsStorage.withKeychainKey().value(forKey: key)
+        XCTAssertEqual(restored, "saved")
+    }
+
+
+    func testNameBoundKeychainMigratesExistingEntryInPlace() async throws {
+        let key = "test.bound.\(UUID().uuidString)"
+        let legacy = KeychainStorage()
+        let migration = KeychainStorage(entryAuthentication: .migrateLegacy)
+        let strict = KeychainStorage(entryAuthentication: .bound)
+        defer { strict.remove(forKey: key) }
+        legacy.set("existing data", forKey: key)
+        XCTAssertEqual(migration.string(forKey: key), "existing data")
+        XCTAssertTrue(try migration.migrateEntry(forKey: key))
+        XCTAssertEqual(strict.string(forKey: key), "existing data")
+        strict.set("updated data", forKey: key)
+        XCTAssertEqual(strict.string(forKey: key), "updated data")
+    }
+
+    func testUserDefaultInitialValuePreservesAnExistingEntry() async {
+        let key = "test.initial-value.\(UUID().uuidString)"
+        let initial = CodableUserDefault(wrappedValue: [1], key)
+        defer { initial.wrappedValue = nil }
+        XCTAssertEqual(initial.wrappedValue, [1])
+        initial.wrappedValue = [2]
+        let next = CodableUserDefault(wrappedValue: [3], key)
+        XCTAssertEqual(next.wrappedValue, [2])
+        let unseeded = CodableUserDefault(wrappedValue: nil as [Int]?, key)
+        XCTAssertEqual(unseeded.wrappedValue, [2])
+    }
+
 }
 // swiftlint:enable line_length

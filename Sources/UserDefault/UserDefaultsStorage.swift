@@ -10,19 +10,42 @@ import Storage
 open class UserDefaultsStorage: Storage {
     /// `UserDefaultsStorage` shared instance.
     open class var standard: UserDefaultsStorage { shared }
-    private static let shared = UserDefaultsStorage()
-    private var storage: Storage!
+    private static let shared = UserDefaultsStorage.withKeychainKey()
+    private var storage: DelegatedStorage!
     private let userDefaults: UserDefaults
+
+    /// Error closure to handle encryption and decoding errors of the stored values.
+    open var errorClosure: StorageErrorClosure? {
+        get { storage.errorClosure }
+        set { storage.errorClosure = newValue }
+    }
 
     /**
      Create a `UserDefaultsStorage`.
 
      - Parameter authenticationTag: Custom additional `Data` to be authenticated.
      */
+    @available(*, deprecated, message: "Use UserDefaultsStorage.withKeychainKey() to avoid a temporary key on Keychain failure.")
     public convenience init(authenticationTag: Data? = nil) {
-        self.init(suiteName: nil,
-                  symmetricKey: SymmetricKey.generate(),
-                  authenticationTag: authenticationTag)!
+        self.init(suiteName: nil, symmetricKey: SymmetricKey.generate(), authenticationTag: authenticationTag)!
+    }
+
+    /// Create a storage that loads its persistent key on demand and retries after a Keychain failure.
+    public static func withKeychainKey(authenticationTag: Data? = nil) -> UserDefaultsStorage {
+        withKeychainKey(entryAuthentication: .legacy, authenticationTag: authenticationTag)
+    }
+
+    /// Create storage with a deferred Keychain key and an explicit entry authentication policy.
+    public static func withKeychainKey(entryAuthentication: EntryAuthentication,
+                                      authenticationTag: Data? = nil) -> UserDefaultsStorage {
+        // Construct the base class through its existing initializer to preserve initializer inheritance.
+        // The construction key is discarded before exposing the instance or accessing backing data.
+        let instance = UserDefaultsStorage(suiteName: nil, symmetricKey: SymmetricKey(size: .bits256))!
+        instance.storage = DelegatedStorage(UserDefaultsDelegate(instance),
+                                            symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
+                                            entryAuthentication: entryAuthentication,
+                                            authenticationTag: authenticationTag)
+        return instance
     }
 
     /**
@@ -38,31 +61,76 @@ open class UserDefaultsStorage: Storage {
         guard
             let userDefaults = UserDefaults(suiteName: suitename)
         else {
-            fatalError("Unable to initialize UserDefaults.")
+            return nil
         }
         self.userDefaults = userDefaults
-        storage = DelegatedStorage(self,
+        storage = DelegatedStorage(UserDefaultsDelegate(self),
                                    symmetricKey: symmetricKey,
                                    authenticationTag: authenticationTag)
     }
 
+    /// Create storage in a supplied suite with an explicit key and entry authentication policy.
+    public convenience init?(suiteName: String?,
+                             symmetricKey: SymmetricKey,
+                             entryAuthentication: EntryAuthentication,
+                             authenticationTag: Data? = nil) {
+        self.init(suiteName: suiteName, symmetricKey: symmetricKey, authenticationTag: authenticationTag)
+        storage = DelegatedStorage(UserDefaultsDelegate(self), symmetricKey: symmetricKey,
+                                   entryAuthentication: entryAuthentication, authenticationTag: authenticationTag)
+    }
+
+    /// Authenticate and migrate one legacy entry. See `DelegatedStorage.migrateEntry(forKey:)`.
+    @discardableResult
+    public func migrateEntry(forKey key: StoreKey) throws -> Bool {
+        try storage.migrateEntry(forKey: key)
+    }
+
     /**
-     Returns the `StorageData` associated with the specified `StoreKey`.
+     Read backing bytes directly. Use `readEncryptedData(forKey:)` for encrypted `Data` values.
+     `readRawData(forKey:)` is the explicit equivalent for bytes written to the backing store.
 
      - Parameter key: A `StoreKey` in storage.
      */
+    @available(*, deprecated, message: "Use readEncryptedData(forKey:) for encrypted bytes or readRawData(forKey:) for backing bytes.")
     open func data<D: StorageData>(forKey key: StoreKey) -> D? {
         userDefaults.data(forKey: key) as? D
     }
 
     /**
-     Sets the value of the specified `StoreKey` to the specified `StorageData`.
+     Write backing bytes directly. Use `setEncryptedData(_:forKey:)` for sensitive `Data` values.
+     `setRawData(_:forKey:)` is the explicit equivalent for bytes written to the backing store.
 
      - Parameter data: `StorageData` to store.
      - Parameter defaultName: The `StoreKey` with which to associate the value.
      */
+    @available(*, deprecated, message: "Use setEncryptedData(_:forKey:) for sensitive bytes or setRawData(_:forKey:) for backing bytes.")
     open func set(_ data: (some StorageData)?, forKey defaultName: StoreKey) {
         userDefaults.set(data, forKey: defaultName)
+    }
+
+    /// Read and decrypt bytes previously written by `setEncryptedData(_:forKey:)`.
+    /// A missing entry returns `nil`; key access and authentication failures are thrown to the caller.
+    public func readEncryptedData(forKey key: StoreKey) throws -> Data? {
+        try storage.readAuthenticatedData(forKey: key)
+    }
+
+    /// Encrypt and authenticate raw bytes before storing them. Pass `nil` to remove the encrypted entry.
+    public func setEncryptedData(_ data: Data?, forKey key: StoreKey) throws {
+        try storage.set(data, forKey: key)
+    }
+
+    /// Read the backing bytes under the exact supplied name without using the encrypted storage layer.
+    public func readRawData(forKey key: StoreKey) throws -> Data? {
+        try (self as StorageDelegate).data(forKey: key)
+    }
+
+    /// Write bytes directly to UserDefaults under the supplied name. Use `setEncryptedData` for secrets.
+    public func setRawData(_ data: Data?, forKey key: StoreKey) throws {
+        try (self as StorageDelegate).set(data, forKey: key)
+    }
+
+    fileprivate func hasBackingEntry(forKey key: StoreKey) -> Bool {
+        userDefaults.object(forKey: key) != nil
     }
 
     /**
@@ -81,6 +149,10 @@ open class UserDefaultsStorage: Storage {
      */
     open func register(defaults registrationDictionary: [StoreKey: Any]) {
         storage.register(defaults: registrationDictionary)
+    }
+
+    open func register(encodable: Encodable, forKey key: StoreKey) {
+        storage.register(encodable: encodable, forKey: key)
     }
 
     /**
@@ -270,4 +342,29 @@ open class UserDefaultsStorage: Storage {
     open func set(_ url: URL?, forKey defaultName: StoreKey) {
         storage.set(url, forKey: defaultName)
     }
+}
+
+
+@StorageActor
+private final class UserDefaultsDelegate: StorageDelegate {
+    private weak var owner: UserDefaultsStorage?
+
+    init(_ owner: UserDefaultsStorage) { self.owner = owner }
+
+    func data<D: StorageData>(forKey key: StoreKey) throws -> D? {
+        guard let owner else { return nil }
+        let backing: StorageDelegate = owner
+        let data: D? = try backing.data(forKey: key)
+        if data == nil, owner.hasBackingEntry(forKey: key) {
+            throw StorageError.invalidBackingRepresentation
+        }
+        return data
+    }
+
+    func set(_ data: (some StorageData)?, forKey key: StoreKey) throws {
+        let backing: StorageDelegate? = owner
+        try backing?.set(data, forKey: key)
+    }
+
+    func remove(forKey key: StoreKey) { owner?.remove(forKey: key) }
 }

@@ -8,6 +8,7 @@ open class SingletonStorage: DelegatedStorage {
     /// `SingletonStorage` shared instance.
     open class var standard: SingletonStorage { shared }
     private static let shared = SingletonStorage()
+    private static let inMemoryKey = SymmetricKey(size: .bits256)
 
     /**
      Create a `SingletonStorage`.
@@ -17,9 +18,15 @@ open class SingletonStorage: DelegatedStorage {
      */
     public convenience init(_ delegate: StorageDelegate = SingletonStorageDelegate(),
                             authenticationTag: Data? = nil) {
-        self.init(delegate,
-                  symmetricKey: SymmetricKey.generate(),
-                  authenticationTag: authenticationTag)
+        if type(of: delegate) == SingletonStorageDelegate.self {
+            self.init(delegate,
+                      symmetricKey: Self.inMemoryKey,
+                      authenticationTag: authenticationTag)
+        } else {
+            self.init(delegate,
+                      symmetricKeyProvider: { try SymmetricKey.loadOrGenerate() },
+                      authenticationTag: authenticationTag)
+        }
     }
 }
 

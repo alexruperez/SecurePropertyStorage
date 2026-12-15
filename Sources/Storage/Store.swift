@@ -40,7 +40,7 @@ open class Store<Value, StorageType: Storage>: StorePropertyWrapper<StorageType>
      */
     public convenience init(wrappedValue: Value?, _ storage: StorageType, _ key: StoreKey) {
         self.init(storage, key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(defaults: [key: wrappedValue]) }
     }
 
     /// Property wrapper stored value.
@@ -92,7 +92,7 @@ open class CodableStore<Value: Codable, StorageType: Storage>: StorePropertyWrap
      */
     public convenience init(wrappedValue: Value?, _ storage: StorageType, _ key: StoreKey) {
         self.init(storage, key)
-        self.wrappedValue = wrappedValue
+        if let wrappedValue { self.storage.register(encodable: wrappedValue, forKey: key) }
     }
 
     /// Property wrapper stored value.

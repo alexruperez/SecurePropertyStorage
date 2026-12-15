@@ -2,6 +2,29 @@
 
 ## Next Version
 
+## 1.1.0
+
+#### Security and reliability
+
+- Default persistent storage retries Keychain access and reports failures through `errorClosure`. Ordinary writes on that path preserve an existing entry if it cannot be authenticated.
+- Registering defaults preserves existing backing data. Primitive setters and `UserDefaultsStorage.errorClosure` expose storage errors.
+- Update existing Keychain items without deleting them first. Added `SymmetricKey.loadOrGenerate()` and `UserDefaultsStorage.withKeychainKey()` for callers that manage storage explicitly.
+- Added opt-in name binding and explicit migration for existing entries. Existing initializers retain the legacy format. Older versions cannot open name-bound writes. Coordinate other writers before migrating.
+- Separate generic object archiving errors from backend and encryption errors, so a failed write cannot trigger a second write in a different representation.
+- Added explicit encrypted and raw `Data` APIs on `UserDefaultsStorage`. The throwing encrypted read distinguishes a missing entry from a storage or authentication failure. Deprecated the ambiguous low-level overloads without changing what they store. Added opt-in allowlisted object decoding.
+- Deprecated the historical non-throwing Keychain key paths. Use the throwing `SymmetricKey.loadOrGenerate()` or `UserDefaultsStorage.withKeychainKey()` for persistent key management.
+- The default legacy value format, Keychain account names and deployment targets remain compatible.
+
+#### Behavior changes
+
+- An initial optional property-wrapper value is stored only when the entry is absent. An initial `nil` leaves the entry untouched. Assigning `nil` later still removes it.
+- Custom `Storage` backends must implement `register(encodable:forKey:)` to persist initial `@CodableStore` values. The default makes no write when absence cannot be verified.
+- Persistent storage with a deferred key refuses to replace an entry it cannot authenticate and reports `StorageError.existingEntryCannotBeAuthenticated`. See [Recovering unreadable entries](README.md#recovering-unreadable-entries) if the original key is unavailable.
+
+Thank you to [@gliadev](https://github.com/gliadev) for the private audit, responsible disclosure, fixes and regression tests.
+
+[Commits](https://github.com/alexruperez/SecurePropertyStorage/compare/1.0.0...1.1.0)
+
 ## 1.0.0
 
 #### Features

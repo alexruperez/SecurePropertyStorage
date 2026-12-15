@@ -13,6 +13,9 @@ public protocol Storage: StorageDelegate, Sendable {
      */
     func register(defaults registration: [StoreKey: Any])
 
+    /// Register a Codable default only when absence can be established without a failed read.
+    func register(encodable: Encodable, forKey key: StoreKey)
+
     /**
      Returns the generic value associated with the specified `StoreKey`.
 
@@ -181,4 +184,11 @@ public protocol Storage: StorageDelegate, Sendable {
      - Parameter key: The `StoreKey` whose value you want to remove.
      */
     func remove(forKey key: StoreKey)
+}
+
+
+public extension Storage {
+    /// Custom backends should implement this requirement when they can distinguish absence from a read
+    /// error. The default makes no write, since an optional read alone cannot establish that it is safe.
+    func register(encodable: Encodable, forKey key: StoreKey) {}
 }
