@@ -424,7 +424,7 @@ open class DelegatedStorage: Storage {
             if symmetricKeyProvider != nil || entryAuthentication != .legacy {
                 do {
                     _ = try openSealedData(existing, entryName: entryName, using: symmetricKey)
-                } catch CryptoKitError.authenticationFailure {
+                } catch is CryptoKitError {
                     throw StorageError.existingEntryCannotBeAuthenticated
                 }
             }

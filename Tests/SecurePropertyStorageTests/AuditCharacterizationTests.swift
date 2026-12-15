@@ -308,4 +308,21 @@ final class AuditCharacterizationTests: XCTestCase {
         XCTAssertEqual(try writer.readEncryptedData(forKey: "entry"), saved)
     }
 
+
+    func testMalformedExistingEntriesArePreservedAndReported() async throws {
+        let backing = SingletonStorageDelegate()
+        let key = SymmetricKey(size: .bits256)
+        let storage = DelegatedStorage(backing, symmetricKeyProvider: { key })
+        let entryName = storage.hash("entry")
+        for length in 0 ... 64 {
+            let damaged = Data(repeating: 0, count: length)
+            backing.set(damaged, forKey: entryName)
+            XCTAssertThrowsError(try storage.set(Data("replacement".utf8), forKey: "entry")) { error in
+                XCTAssertEqual(error as? StorageError, .existingEntryCannotBeAuthenticated)
+            }
+            let preserved: Data? = backing.data(forKey: entryName)
+            XCTAssertEqual(preserved, damaged)
+        }
+    }
+
 }
